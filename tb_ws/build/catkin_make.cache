@@ -1,0 +1,2 @@
+example:tc3-ros-package/aruco_msgs:tc3-ros-package/blobs_msgs:tc3-ros-package/circle_msgs:tc3-ros-package/line_msgs:tc3-ros-package/tc3-ros-package:turtlebot3_gazebo:turtlebot3_msgs
+-DCATKIN_DEVEL_PREFIX=/home/sim/tb_ws/devel -DCMAKE_INSTALL_PREFIX=/home/sim/tb_ws/install -G Unix Makefiles

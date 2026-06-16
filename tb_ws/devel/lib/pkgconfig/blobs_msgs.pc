@@ -1,0 +1,8 @@
+prefix=/home/sim/tb_ws/devel
+
+Name: blobs_msgs
+Description: Description of blobs_msgs
+Version: 0.0.0
+Cflags: -I/home/sim/tb_ws/devel/include
+Libs: -L${prefix}/lib 
+Requires: message_runtime geometry_msgs std_msgs

@@ -1,0 +1,41 @@
+<launch>
+  <arg name="tc3" default="false"/>
+  <env name="GAZEBO_RESOURCE_PATH" value="$(find turtlebot3_gazebo)/models/turtlebot3_autorace/ground_picture" />
+
+  <arg name="x_pos" default="-1.24"/>
+  <arg name="y_pos" default="1.0"/>
+  <arg name="z_pos" default="0"/>  
+  <arg name="yaw_pos" default="-1.559"/>  
+
+
+  <include file="$(find gazebo_ros)/launch/empty_world.launch">
+    <arg name="world_name" value="$(find turtlebot3_gazebo)/worlds/test.world" />
+    <arg name="paused" value="false"/>
+    <arg name="use_sim_time" value="true"/>
+    <arg name="gui" value="true"/>
+    <arg name="headless" value="false"/>
+    <arg name="debug" value="false"/>
+  </include>  
+
+  <param name="robot_description" command="$(find xacro)/xacro --inorder $(find turtlebot3_gazebo)/urdf/turtlebot3_burger_for_autorace.urdf.xacro" />
+  <node pkg="gazebo_ros" type="spawn_model" name="spawn_urdf" args="-urdf -model turtlebot3_burger -x $(arg x_pos) -y $(arg y_pos) -z $(arg z_pos) -Y $(arg yaw_pos) -param robot_description" />
+
+  <group if="$(arg tc3)">
+    <node pkg="turtlebot3_gazebo" type="motorcortex_proxy.py" 
+    name="tc_simulation" output="screen"/>
+  
+    <node pkg="tc3-ros-package" type="camera.py" name="tc3_node" output="screen">
+    <param name="camera_ip" type="string" value="127.0.0.1"/>
+    <param name="camera_frame" type="string" value="tc"/>
+    <param name="namespace" type="string" value=""/>
+    <param name="publish_image" type="bool" value="true"/>
+    </node>
+  
+    <node pkg="turtlebot3_gazebo" type="detect_lane.py" name="line_detector" output="screen"/>
+  </group>
+
+
+
+</launch>
+
+

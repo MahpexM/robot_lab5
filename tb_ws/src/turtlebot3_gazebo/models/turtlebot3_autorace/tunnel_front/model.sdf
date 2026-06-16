@@ -1,0 +1,23 @@
+<?xml version="1.0" ?>
+<sdf version="1.6">
+  <model name="tunnel_front">
+    <pose>0 0 0.0 0 0 0</pose>
+    <link name="box">
+      <pose>0 0 0 0 0 0</pose>
+      <collision name="collision">
+        <geometry>
+          <box>
+            <size>1.445 0.025 0.4</size>
+          </box>
+        </geometry>
+      </collision>
+      <visual name="visual">
+        <geometry>
+          <box>
+            <size>1.445 0.025 0.4</size>
+          </box>
+        </geometry>
+      </visual>
+    </link>    
+  </model>
+</sdf>
