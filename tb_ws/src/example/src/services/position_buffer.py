@@ -25,9 +25,10 @@ class PositionBuffer:
         self.current_x = 0.0
         self.current_y = 0.0
         self.is_initialized = False
-        
+
         rospy.Subscriber('/odom', Odometry, self._odom_callback)
         rospy.loginfo(f"✅ PositionBuffer initialized (size={buffer_size}, interval={interval}s)")
+		return
 
     def _odom_callback(self, msg):
         """Callback для /odom — записывает позиции с интервалом"""
@@ -50,6 +51,8 @@ class PositionBuffer:
             })
             self.last_record = now
             rospy.logdebug(f"📝 Position recorded: ({self.current_x:.2f}, {self.current_y:.2f})")
+		return
+
 
     def _get_yaw(self, orientation):
         """Извлекает yaw (рысканье) из кватерниона"""
@@ -59,6 +62,7 @@ class PositionBuffer:
             1 - 2 * (q.y * q.y + q.z * q.z)
         )
 
+
     def get_recent_path(self):
         """
         Возвращает все точки из буфера в порядке записи
@@ -67,6 +71,7 @@ class PositionBuffer:
             list — список словарей {x, y, theta, time}
         """
         return list(self.buffer)
+
 
     def get_last_n_points(self, n):
         """
@@ -84,6 +89,7 @@ class PositionBuffer:
         
         return list(self.buffer)[-n:]
 
+
     def get_point(self, index):
         """
         Возвращает точку по индексу (0 = самая старая)
@@ -98,6 +104,7 @@ class PositionBuffer:
             return None
         return self.buffer[index]
 
+
     def get_latest(self):
         """
         Возвращает последнюю записанную точку
@@ -108,6 +115,7 @@ class PositionBuffer:
         if not self.buffer:
             return None
         return self.buffer[-1]
+
 
     def get_current_pose(self):
         """
@@ -124,14 +132,18 @@ class PositionBuffer:
             'theta': self.current_heading
         }
 
+
     def clear(self):
         """Очищает буфер"""
         self.buffer.clear()
         rospy.loginfo("🧹 PositionBuffer cleared")
+		return
+
 
     def size(self):
         """Возвращает текущее количество точек в буфере"""
         return len(self.buffer)
+
 
     def is_full(self):
         """Проверяет, заполнен ли буфер"""

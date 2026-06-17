@@ -1,0 +1,42 @@
+[editor]
+line_wrapping=false
+line_break_column=72
+auto_continue_multiline=true
+
+[file_prefs]
+final_new_line=true
+ensure_convert_new_lines=false
+strip_trailing_spaces=false
+replace_tabs=false
+
+[indentation]
+indent_width=4
+indent_type=1
+indent_hard_tab_width=8
+detect_indent=false
+detect_indent_width=false
+indent_mode=0
+
+[project]
+name=robot_lab5
+base_path=/home/mahpexm/Рабочий стол/Study/robot_lab5
+
+[long line marker]
+long_line_behaviour=1
+long_line_column=100
+
+[files]
+current_page=6
+FILE_NAME_0=154;Python;0;EUTF-8;1;0;0;%2Fhome%2Fmahpexm%2FРабочий%20стол%2FStudy%2Frobot_lab5%2Ftb_ws%2Fsrc%2Fexample%2Fsrc%2Fcontrollers%2Ftraffic_controller.py;0;4
+FILE_NAME_1=9910;Python;0;EUTF-8;1;0;0;%2Fhome%2Fmahpexm%2FРабочий%20стол%2FStudy%2Frobot_lab5%2Ftb_ws%2Fsrc%2Fexample%2Fsrc%2Fcontrollers%2Fparking_controller.py;0;4
+FILE_NAME_2=446;Python;0;EUTF-8;1;0;0;%2Fhome%2Fmahpexm%2FРабочий%20стол%2FStudy%2Frobot_lab5%2Ftb_ws%2Fsrc%2Fexample%2Fsrc%2Fcontrollers%2Ftunnel_controller.py;0;4
+FILE_NAME_3=0;Python;0;EUTF-8;1;0;0;%2Fhome%2Fmahpexm%2FРабочий%20стол%2FStudy%2Frobot_lab5%2Ftb_ws%2Fsrc%2Fexample%2Fsrc%2Fcontrollers%2Fline_follow_controller.py;0;4
+FILE_NAME_4=1970;Python;0;EUTF-8;1;0;0;%2Fhome%2Fmahpexm%2FРабочий%20стол%2FStudy%2Frobot_lab5%2Ftb_ws%2Fsrc%2Fexample%2Fsrc%2Fcontrollers%2Fbase_controller.py;0;4
+FILE_NAME_5=3441;Python;0;EUTF-8;1;0;0;%2Fhome%2Fmahpexm%2FРабочий%20стол%2FStudy%2Frobot_lab5%2Ftb_ws%2Fsrc%2Fexample%2Fsrc%2Frobot_fsm.py;0;4
+FILE_NAME_6=4487;Python;0;EUTF-8;1;0;0;%2Fhome%2Fmahpexm%2FРабочий%20стол%2FStudy%2Frobot_lab5%2Ftb_ws%2Fsrc%2Fexample%2Fsrc%2Fservices%2Fposition_buffer.py;0;4
+FILE_NAME_7=1829;Python;0;EUTF-8;1;0;0;%2Fhome%2Fmahpexm%2FРабочий%20стол%2FStudy%2Frobot_lab5%2Ftb_ws%2Fsrc%2Fexample%2Fsrc%2Fservices%2Ftraffic_light_node.py;0;4
+FILE_NAME_8=0;Python;0;EUTF-8;1;0;0;%2Fhome%2Fmahpexm%2FРабочий%20стол%2FStudy%2Frobot_lab5%2Ftb_ws%2Fsrc%2Fexample%2Fsrc%2Fservices%2Ftraverse_player.py;0;4
+FILE_NAME_9=0;Python;0;EUTF-8;1;0;0;%2Fhome%2Fmahpexm%2FРабочий%20стол%2FStudy%2Frobot_lab5%2Ftb_ws%2Fsrc%2Fexample%2Fsrc%2Fservices%2Fwall_follower.py;0;4
+
+[VTE]
+last_dir=/home/mahpexm/Рабочий стол/Study/robot_lab5/tb_ws/src/example/src/services

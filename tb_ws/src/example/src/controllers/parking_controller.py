@@ -52,6 +52,8 @@ class ParkingController(BaseController):
         rospy.Subscriber('/imu', Imu, self._imu_callback)
         
         rospy.loginfo("✅ ParkingController initialized (4-phase S-maneuver)")
+		return
+
 
     def _imu_callback(self, msg):
         """Callback для /imu — обновляет ориентацию"""
@@ -62,6 +64,8 @@ class ParkingController(BaseController):
         )
         self.imu_available = True
         self.last_imu_time = time()
+		return
+
 
     def _blob_callback(self, msg):
         """Callback для /new_blobs — детекция знака парковки"""
@@ -75,6 +79,8 @@ class ParkingController(BaseController):
                     rospy.loginfo("🚗 STARTING PARKING (S-maneuver)")
                     self._start_parking()
                 break
+		return
+
 
     def _start_parking(self):
         """Запускает парковочный маневр"""
@@ -83,11 +89,13 @@ class ParkingController(BaseController):
         self.parking_time = time()
         self.initial_heading = self.current_heading
         rospy.loginfo("🅿️ PHASE 1: FORWARD + LEFT turn")
+		return
 
-    def _check_turn_complete(self, initial, current, target, tolerance):
+    def _check_turn_completed(self, initial, current, target, tolerance):
         """Проверяет, завершен ли поворот"""
         delta = get_angle_delta(initial, current)
         return abs(delta) >= abs(target) - tolerance
+
 
     def _is_imu_valid(self):
         """Проверяет валидность данных IMU"""
@@ -96,6 +104,7 @@ class ParkingController(BaseController):
         if time() - self.last_imu_time > 1.0:
             return False
         return True
+
 
     def do_parking(self):
         """Выполняет один шаг парковки (вызывается из run)"""
@@ -110,49 +119,48 @@ class ParkingController(BaseController):
         # ФАЗА 1: ВПЕРЕД + ЛЕВЫЙ поворот (до -90°)
         # ============================================================
         if self.parking_phase == 1:
-            velocity.linear.x = self.PARKING_SPEED_FORWARD
-            velocity.angular.z = self.PARKING_ANGULAR_SPEED  # ВЛЕВО (положительный)
+            super().set_velocity(self.PARKING_SPEED_FORWARD, self.PARKING_ANGULAR_SPEED)  # ВЛЕВО (положительный)
             
             if self._is_imu_valid():
                 delta = get_angle_delta(self.initial_heading, self.current_heading)
-                rospy.logdebug(f"🔄 LEFT: {rad_to_deg(delta):.1f}° / {rad_to_deg(self.PARKING_TARGET_ANGLE_LEFT):.0f}°")
+                rospy.logdebug(f"🔄 Поворот влево: {rad_to_deg(delta):.1f}° / {rad_to_deg(self.PARKING_TARGET_ANGLE_LEFT):.0f}°")
                 
-                if self._check_turn_complete(
+                if self._check_turn_completed(
                     self.initial_heading, self.current_heading,
                     self.PARKING_TARGET_ANGLE_LEFT, self.PARKING_ANGLE_TOLERANCE
                 ):
                     self.parking_phase = 2
+
                     self.parking_time = now
                     self.initial_heading = self.current_heading
-                    rospy.loginfo("✅ LEFT turn complete!")
-                    rospy.loginfo("🅿️ PHASE 2: FORWARD straight (1s)")
+                    rospy.loginfo("✅ Левый поворот выполнен")
+                    rospy.loginfo("🅿️ Фаза 2: Движение ПРЯМО (в течение 1s)")
             else:
                 if elapsed > self.PARKING_TURN_TIMEOUT:
                     self.parking_phase = 2
                     self.parking_time = now
                     self.initial_heading = self.current_heading
-                    rospy.logwarn("⚠️ Turn timeout (no IMU)")
+                    rospy.logwarn("⚠️ Сработал таймаут поворота (отказ/потеря сигнала с IMU)")
         
         # ============================================================
         # ФАЗА 2: ВПЕРЕД (1 секунда)
         # ============================================================
         elif self.parking_phase == 2:
-            velocity.linear.x = self.PARKING_SPEED_FORWARD
-            velocity.angular.z = 0.0
+            super().set_velocity(self.PARKING_SPEED_FORWARD, 0.0)
             
             if elapsed > self.PARKING_DRIVE_STRAIGHT_DURATION:
                 self.parking_phase = 3
+
                 self.parking_time = now
                 self.initial_heading = self.current_heading
-                rospy.loginfo("✅ Straight drive complete!")
-                rospy.loginfo("🅿️ PHASE 3: FORWARD + RIGHT turn")
+                rospy.loginfo("✅ Straight drive completed!")
+                rospy.loginfo("🅿️ Фаза 3: вперёд + правый поворот")
         
         # ============================================================
         # ФАЗА 3: ВПЕРЕД + ПРАВЫЙ поворот (до +90°)
         # ============================================================
         elif self.parking_phase == 3:
-            velocity.linear.x = self.PARKING_SPEED_FORWARD
-            velocity.angular.z = -self.PARKING_ANGULAR_SPEED  # ВПРАВО (отрицательный)
+            super().set_velocity(self.PARKING_SPEED_FORWARD, -self.PARKING_ANGULAR_SPEED)  # ВПРАВО (отрицательный)
             
             if self._is_imu_valid():
                 delta = get_angle_delta(self.initial_heading, self.current_heading)
@@ -163,6 +171,7 @@ class ParkingController(BaseController):
                     self.PARKING_TARGET_ANGLE_RIGHT, self.PARKING_ANGLE_TOLERANCE
                 ):
                     self.parking_phase = 4
+
                     self.parking_time = now
                     rospy.loginfo("✅ RIGHT turn complete!")
                     rospy.loginfo(f"🅿️ PHASE 4: STOP ({self.PARKING_STOP_DURATION}s)")
@@ -176,16 +185,16 @@ class ParkingController(BaseController):
         # ФАЗА 4: СТОП (3.5 секунды)
         # ============================================================
         elif self.parking_phase == 4:
-            velocity.linear.x = 0.0
-            velocity.angular.z = 0.0
+            super().stop_robot()
             
             rospy.logdebug(f"⏸️ STOP... {elapsed:.1f}/{self.PARKING_STOP_DURATION}s")
             if elapsed > self.PARKING_STOP_DURATION:
                 self.parking_phase = 5
+
                 self.parking_time = now
                 self.initial_heading = self.current_heading
-                rospy.loginfo("✅ Stop complete!")
-                rospy.loginfo("🅿️ PHASE 5: BACKWARD + LEFT turn")
+                rospy.loginfo("✅ Остановка выполнена!")
+                rospy.loginfo("🅿️ Фаза 5: Назад + поворот влево")
         
         # ============================================================
         # ФАЗА 5: НАЗАД + ЛЕВЫЙ поворот (до -90° или 1 сек)
@@ -196,12 +205,11 @@ class ParkingController(BaseController):
             if backward_duration <= 0:
                 backward_duration = 1.0  # Используем пару (1, 2) → берем 1
             
-            velocity.linear.x = self.PARKING_SPEED_BACKWARD
-            velocity.angular.z = self.PARKING_ANGULAR_SPEED  # ВЛЕВО (положительный)
+			super().set_velocity(self.PARKING_SPEED_BACKWARD, self.PARKING_ANGULAR_SPEED)  # ВЛЕВО (положительный)
             
             if self._is_imu_valid():
                 delta = get_angle_delta(self.initial_heading, self.current_heading)
-                rospy.logdebug(f"⬅️ BACKWARD + LEFT: {rad_to_deg(delta):.1f}°")
+                rospy.logdebug(f"⬅️ Назад + поворот влево: {rad_to_deg(delta):.1f}°")
                 
                 if self._check_turn_complete(
                     self.initial_heading, self.current_heading,
@@ -214,24 +222,24 @@ class ParkingController(BaseController):
             else:
                 if elapsed > self.PARKING_TURN_TIMEOUT:
                     self._finish_parking()
-        
-        # Публикуем команду
-        self.pub_vel.publish(velocity)
+		return
+
 
     def _finish_parking(self):
         """Завершает парковку"""
         self.parking_phase = 6
         self.parking_completed = True
         self.parking_started = False
-        rospy.loginfo("✅ PARKING COMPLETE!")
+        rospy.loginfo("Манёвр с заездом на парковку завершён")
         self.stop_robot()
+		return
 
     def is_completed(self):
         """Возвращает True если парковка завершена"""
         return self.parking_completed
 
     def is_active(self):
-        """Возвращает True если парковка активна"""
+        """Возвращает True если парковка в процессе"""
         return self.parking_started
 
     def run(self):
