@@ -28,7 +28,7 @@ class PositionBuffer:
 
         rospy.Subscriber('/odom', Odometry, self._odom_callback)
         rospy.loginfo(f"✅ PositionBuffer initialized (size={buffer_size}, interval={interval}s)")
-		return
+        return
 
     def _odom_callback(self, msg):
         """Callback для /odom — записывает позиции с интервалом"""
@@ -51,7 +51,7 @@ class PositionBuffer:
             })
             self.last_record = now
             rospy.logdebug(f"📝 Position recorded: ({self.current_x:.2f}, {self.current_y:.2f})")
-		return
+        return
 
 
     def _get_yaw(self, orientation):
@@ -137,7 +137,7 @@ class PositionBuffer:
         """Очищает буфер"""
         self.buffer.clear()
         rospy.loginfo("🧹 PositionBuffer cleared")
-		return
+        return
 
 
     def size(self):

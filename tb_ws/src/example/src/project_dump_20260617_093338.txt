@@ -1,0 +1,1904 @@
+========================================
+PROJECT DUMP
+Created: Wed 17 Jun 2026 09:33:38 AM PDT
+========================================
+
+
+========================================
+FILE: ./config/robot_config.py
+========================================
+
+#!/usr/bin/env python3
+"""
+robot_config.py — Centralized configuration for all modules.
+"""
+
+# ========== Line Following ==========
+LINE_FOLLOW_BASE_SPEED = 0.2
+LINE_FOLLOW_MAX_SPEED = 0.35
+LINE_FOLLOW_SPEED_REDUCTION = 0.08
+LINE_FOLLOW_KP = 0.006
+LINE_FOLLOW_KI = 0.000005
+LINE_FOLLOW_KD = 0.0
+
+# ========== Traverse Player ==========
+TRAVERSE_SPEED = 0.2
+TRAVERSE_KP_ANGULAR = 0.8
+
+# ========== Wall Follower ==========
+WALL_FOLLOW_TARGET_DISTANCE = 0.5
+WALL_FOLLOW_KP = 0.8
+WALL_FOLLOW_SPEED = 0.2
+
+# ========== Parking ==========
+PARKING_SPEED_FORWARD = 0.15
+PARKING_SPEED_BACKWARD = -0.10
+PARKING_ANGULAR_SPEED = 0.4
+PARKING_DRIVE_STRAIGHT_DURATION = 1.5
+PARKING_STOP_DURATION = 3.5
+PARKING_TARGET_ANGLE_LEFT = -90
+PARKING_TARGET_ANGLE_RIGHT = 90
+PARKING_ANGLE_TOLERANCE = 5
+PARKING_TURN_TIMEOUT = 4.0
+
+# ========== Traffic Light ==========
+TRAFFIC_GREEN_DURATION = 7.0
+TRAFFIC_YELLOW_DURATION = 2.0
+TRAFFIC_RED_DURATION = 7.0
+TRAFFIC_CYCLE_OFFSET = 0.0
+
+TRAFFIC_CLOSE_AREA_THRESHOLD = 5000
+TRAFFIC_LIGHT_POSITION_X = -1.44
+TRAFFIC_LIGHT_POSITION_Y = -0.47
+
+# ========== Braking ==========
+# Normal braking: deceleration rate (m/s²) when approaching red/yellow
+BRAKING_NORMAL_RATE = 0.3        # m/s²
+# Emergency braking: used when very close and speed is high
+BRAKING_EMERGENCY_RATE = 0.8     # m/s²
+# Speed threshold for emergency: if current speed > this, use emergency rate
+BRAKING_SPEED_THRESHOLD = 0.15   # m/s
+
+# ========== Obstacle ==========
+OBSTACLE_STOP_DISTANCE = 0.2
+
+# ========== Tunnel ==========
+TUNNEL_WALL_DISTANCE = 1.0
+TUNNEL_TURN_ANGLE = 90
+TUNNEL_ANGLE_TOLERANCE = 5
+TUNNEL_DETECTION_DISTANCE = 5.0
+TUNNEL_N_POINTS = 3
+
+# ========== Position Buffer ==========
+POSITION_BUFFER_SIZE = 5
+POSITION_BUFFER_INTERVAL = 1.0
+
+
+========================================
+FILE: ./controllers/base_controller.py
+========================================
+
+#!/usr/bin/env python3
+"""
+base_controller.py — Базовый класс для всех контроллеров
+"""
+
+import rospy
+from geometry_msgs.msg import Twist
+from sensor_msgs.msg import LaserScan
+
+
+class BaseController:
+    def __init__(self):
+        self.pub_vel = rospy.Publisher('/cmd_vel', Twist, queue_size=1)
+        self.stop_flag = False
+        self.obstacle_stop_distance = 0.2  # meters
+
+        # Subscribe to scan for obstacle detection
+        self.front_distance = 3.0
+        rospy.Subscriber('/scan', LaserScan, self._scan_callback)
+
+        rospy.logdebug("BaseController initialized")
+
+    def _scan_callback(self, msg):
+        """Update front distance from laser scan"""
+        front_ranges = msg.ranges[0:30] + msg.ranges[-30:]
+        front_ranges = [r for r in front_ranges if 0.1 < r < 10.0]
+        if front_ranges:
+            self.front_distance = min(front_ranges)
+
+    def check_obstacle(self):
+        """Stop if obstacle closer than threshold"""
+        if self.front_distance < self.obstacle_stop_distance:
+            if not self.stop_flag:
+                rospy.logwarn(f"🛑 Obstacle at {self.front_distance:.2f}m, stopping!")
+            self.stop_robot()
+            return True
+        return False
+
+    def stop_robot(self):
+        velocity = Twist()
+        velocity.linear.x = 0.0
+        velocity.angular.z = 0.0
+        self.pub_vel.publish(velocity)
+        self.stop_flag = True
+        rospy.logdebug("🛑 Robot stopped")
+
+    def move_forward(self, speed=0.15):
+        if self.check_obstacle():
+            return
+        velocity = Twist()
+        velocity.linear.x = speed
+        velocity.angular.z = 0.0
+        self.pub_vel.publish(velocity)
+        self.stop_flag = False
+
+    def move_backward(self, speed=0.08):
+        velocity = Twist()
+        velocity.linear.x = -abs(speed)
+        velocity.angular.z = 0.0
+        self.pub_vel.publish(velocity)
+        self.stop_flag = False
+
+    def turn(self, angular_speed=0.5, direction=1):
+        if self.check_obstacle():
+            return
+        velocity = Twist()
+        velocity.linear.x = 0.0
+        velocity.angular.z = direction * angular_speed
+        self.pub_vel.publish(velocity)
+        self.stop_flag = False
+
+    def set_velocity(self, linear, angular):
+        if self.check_obstacle():
+            return
+        velocity = Twist()
+        velocity.linear.x = linear
+        velocity.angular.z = angular
+        self.pub_vel.publish(velocity)
+        self.stop_flag = False
+
+    def is_stopped(self):
+        return self.stop_flag
+
+
+========================================
+FILE: ./controllers/__init__.py
+========================================
+
+#!/usr/bin/env python3
+from .base_controller import BaseController
+from .line_follow_controller import LineFollowController
+from .traffic_controller import TrafficController
+from .parking_controller import ParkingController
+from .tunnel_controller import TunnelController
+
+__all__ = [
+    'BaseController',
+    'LineFollowController',
+    'TrafficController',
+    'ParkingController',
+    'TunnelController',
+]
+
+
+
+========================================
+FILE: ./controllers/line_follow_controller.py
+========================================
+
+#!/usr/bin/env python3
+"""
+line_follow_controller.py — Follow line with PID, respects brake_override.
+"""
+
+import rospy
+from std_msgs.msg import Float64, Bool
+from geometry_msgs.msg import Twist
+from .base_controller import BaseController
+from config.robot_config import (
+    LINE_FOLLOW_BASE_SPEED,
+    LINE_FOLLOW_MAX_SPEED,
+    LINE_FOLLOW_SPEED_REDUCTION,
+    LINE_FOLLOW_KP,
+    LINE_FOLLOW_KI,
+    LINE_FOLLOW_KD,
+)
+
+
+class LineFollowController(BaseController):
+    def __init__(self):
+        super().__init__()
+        
+        self.kp = LINE_FOLLOW_KP
+        self.ki = LINE_FOLLOW_KI
+        self.kd = LINE_FOLLOW_KD
+        
+        self.integral = 0.0
+        self.prev_error = 0.0
+        self.left_bias = 0.0
+        self.parking_approach = False
+        self.base_speed = LINE_FOLLOW_BASE_SPEED
+        self.max_speed = LINE_FOLLOW_MAX_SPEED
+        self.speed_reduction = LINE_FOLLOW_SPEED_REDUCTION
+        
+        self.emergency_stop = False
+        self.brake_override = False  # traffic controller takes control of velocity
+        
+        rospy.Subscriber('/robot/emergency_stop', Bool, self._emergency_callback)
+        rospy.Subscriber('/robot/brake_override', Bool, self._brake_override_callback)
+        rospy.Subscriber('/error_lane', Float64, self._error_callback)
+        
+        rospy.loginfo("✅ LineFollowController initialized")
+
+    def _emergency_callback(self, msg):
+        self.emergency_stop = msg.data
+        if self.emergency_stop:
+            rospy.logdebug("🛑 Emergency stop activated")
+        else:
+            rospy.logdebug("✅ Emergency stop released")
+
+    def _brake_override_callback(self, msg):
+        self.brake_override = msg.data
+        if self.brake_override:
+            rospy.logdebug("🔧 Brake override active (traffic controller in control)")
+
+    def _error_callback(self, error_msg):
+        # If emergency stop or brake override, do not publish our own speed
+        if self.emergency_stop or self.brake_override:
+            self.stop_robot()
+            return
+        
+        if self.stop_flag:
+            self.stop_robot()
+            return
+        
+        error = error_msg.data
+        error_corrected = error - self.left_bias
+        
+        proportional = self.kp * error_corrected
+        self.integral += self.ki * error_corrected
+        max_integral = 0.5
+        if self.integral > max_integral:
+            self.integral = max_integral
+        elif self.integral < -max_integral:
+            self.integral = -max_integral
+        
+        derivative = self.kd * (error_corrected - self.prev_error)
+        self.prev_error = error_corrected
+        control = proportional + self.integral + derivative
+        
+        velocity = Twist()
+        velocity.angular.z = control
+        velocity.linear.x = self.base_speed - self.speed_reduction * abs(control)
+        velocity.linear.x = max(0.0, min(self.max_speed, velocity.linear.x))
+        self.pub_vel.publish(velocity)
+
+    def set_left_bias(self, bias):
+        self.left_bias = bias
+        if bias > 0:
+            rospy.loginfo(f"⬅️ Left bias set to {bias}")
+
+    def enable_parking_approach(self, enable=True):
+        self.parking_approach = enable
+        if enable:
+            self.set_left_bias(0.05)
+            rospy.loginfo("🅿️ Parking approach mode enabled (left bias)")
+        else:
+            self.set_left_bias(0.0)
+            rospy.loginfo("🅿️ Parking approach mode disabled")
+
+    def is_near_parking(self):
+        return self.parking_approach
+
+    def run(self):
+        rospy.sleep(0.01)
+
+
+========================================
+FILE: ./controllers/parking_controller.py
+========================================
+
+#!/usr/bin/env python3
+"""
+parking_controller.py — 4-фазный S-маневр.
+Uses config.
+"""
+
+import rospy
+import math
+from time import time
+from blobs_msgs.msg import BlobArray
+from sensor_msgs.msg import Imu
+from geometry_msgs.msg import Twist
+from .base_controller import BaseController
+from utils.angle_utils import get_angle_delta, rad_to_deg, deg_to_rad
+from config.robot_config import (
+    PARKING_SPEED_FORWARD,
+    PARKING_SPEED_BACKWARD,
+    PARKING_ANGULAR_SPEED,
+    PARKING_DRIVE_STRAIGHT_DURATION,
+    PARKING_STOP_DURATION,
+    PARKING_TARGET_ANGLE_LEFT,
+    PARKING_TARGET_ANGLE_RIGHT,
+    PARKING_ANGLE_TOLERANCE,
+    PARKING_TURN_TIMEOUT,
+)
+
+
+class ParkingController(BaseController):
+    def __init__(self):
+        super().__init__()
+
+        self.PARKING_SPEED_FORWARD = PARKING_SPEED_FORWARD
+        self.PARKING_SPEED_BACKWARD = PARKING_SPEED_BACKWARD
+        self.PARKING_ANGULAR_SPEED = PARKING_ANGULAR_SPEED
+        self.PARKING_DRIVE_STRAIGHT_DURATION = PARKING_DRIVE_STRAIGHT_DURATION
+        self.PARKING_STOP_DURATION = PARKING_STOP_DURATION
+        self.PARKING_TARGET_ANGLE_LEFT = deg_to_rad(PARKING_TARGET_ANGLE_LEFT)
+        self.PARKING_TARGET_ANGLE_RIGHT = deg_to_rad(PARKING_TARGET_ANGLE_RIGHT)
+        self.PARKING_ANGLE_TOLERANCE = deg_to_rad(PARKING_ANGLE_TOLERANCE)
+        self.PARKING_TURN_TIMEOUT = PARKING_TURN_TIMEOUT
+
+        self.current_heading = 0.0
+        self.initial_heading = 0.0
+        self.imu_available = False
+        self.last_imu_time = 0
+
+        self.parking_detected = False
+        self.parking_started = False
+        self.parking_phase = 0
+        self.parking_time = 0
+        self.parking_completed = False
+        self.parking_sign_spotted = False
+
+        # Closeness based on blob position
+        self.PARKING_CENTER_X_MIN = 250
+        self.PARKING_CENTER_X_MAX = 400
+
+        rospy.Subscriber('/new_blobs', BlobArray, self._blob_callback)
+        rospy.Subscriber('/imu', Imu, self._imu_callback)
+
+        rospy.loginfo("✅ ParkingController initialized (4-phase S-maneuver)")
+
+    def _imu_callback(self, msg):
+        q = msg.orientation
+        self.current_heading = math.atan2(
+            2 * (q.w * q.z + q.x * q.y),
+            1 - 2 * (q.y * q.y + q.z * q.z)
+        )
+        self.imu_available = True
+        self.last_imu_time = time()
+
+    def _blob_callback(self, msg):
+        if self.parking_completed or self.parking_started:
+            return
+
+        for blob in msg.blobs:
+            if blob.id == 2 or blob.id == 1:
+                x = blob.pose.x
+                y = blob.pose.y
+                if self.PARKING_CENTER_X_MIN < x < self.PARKING_CENTER_X_MAX and 100 < y < 350:
+                    if not self.parking_sign_spotted:
+                        rospy.loginfo(f"🅿️ PARKING SIGN SPOTTED (ID={blob.id}, x={x}, y={y})")
+                        self.parking_sign_spotted = True
+
+                    if 280 < x < 350:
+                        rospy.loginfo(f"🅿️ PARKING SIGN DETECTED (x={x}) - Starting S-maneuver!")
+                        self.parking_detected = True
+                        if not self.parking_started:
+                            rospy.loginfo("🚗 STARTING PARKING (S-maneuver)")
+                            self._start_parking()
+                        break
+
+    def _start_parking(self):
+        self.parking_started = True
+        self.parking_phase = 1
+        self.parking_time = time()
+        self.initial_heading = self.current_heading
+        rospy.loginfo("🅿️ PHASE 1: FORWARD + LEFT turn")
+
+    def _check_turn_completed(self, initial, current, target, tolerance):
+        delta = get_angle_delta(initial, current)
+        return abs(delta) >= abs(target) - tolerance
+
+    def _is_imu_valid(self):
+        if not self.imu_available:
+            return False
+        if time() - self.last_imu_time > 1.0:
+            return False
+        return True
+
+    def do_parking(self):
+        if not self.parking_started or self.parking_completed:
+            return
+
+        now = time()
+        elapsed = now - self.parking_time
+
+        # PHASE 1: FORWARD + LEFT
+        if self.parking_phase == 1:
+            self.set_velocity(self.PARKING_SPEED_FORWARD, self.PARKING_ANGULAR_SPEED)
+
+            if self._is_imu_valid():
+                if self._check_turn_completed(
+                    self.initial_heading, self.current_heading,
+                    self.PARKING_TARGET_ANGLE_LEFT, self.PARKING_ANGLE_TOLERANCE
+                ):
+                    self.parking_phase = 2
+                    self.parking_time = now
+                    self.initial_heading = self.current_heading
+                    rospy.loginfo("✅ Left turn complete")
+                    rospy.loginfo("🅿️ PHASE 2: Drive STRAIGHT (1.5s)")
+            elif elapsed > self.PARKING_TURN_TIMEOUT:
+                self.parking_phase = 2
+                self.parking_time = now
+                rospy.logwarn("⚠️ Turn timeout")
+
+        # PHASE 2: FORWARD
+        elif self.parking_phase == 2:
+            self.set_velocity(self.PARKING_SPEED_FORWARD, 0.0)
+
+            if elapsed > self.PARKING_DRIVE_STRAIGHT_DURATION:
+                self.parking_phase = 3
+                self.parking_time = now
+                self.initial_heading = self.current_heading
+                rospy.loginfo("✅ Straight drive complete")
+                rospy.loginfo("🅿️ PHASE 3: FORWARD + RIGHT turn")
+
+        # PHASE 3: FORWARD + RIGHT
+        elif self.parking_phase == 3:
+            self.set_velocity(self.PARKING_SPEED_FORWARD, -self.PARKING_ANGULAR_SPEED)
+
+            if self._is_imu_valid():
+                if self._check_turn_completed(
+                    self.initial_heading, self.current_heading,
+                    self.PARKING_TARGET_ANGLE_RIGHT, self.PARKING_ANGLE_TOLERANCE
+                ):
+                    self.parking_phase = 4
+                    self.parking_time = now
+                    rospy.loginfo("✅ Right turn complete")
+                    rospy.loginfo(f"🅿️ PHASE 4: STOP ({self.PARKING_STOP_DURATION}s)")
+            elif elapsed > self.PARKING_TURN_TIMEOUT:
+                self.parking_phase = 4
+                self.parking_time = now
+                rospy.logwarn("⚠️ Turn timeout")
+
+        # PHASE 4: STOP
+        elif self.parking_phase == 4:
+            self.stop_robot()
+
+            if elapsed > self.PARKING_STOP_DURATION:
+                self.parking_phase = 5
+                self.parking_time = now
+                self.initial_heading = self.current_heading
+                rospy.loginfo("✅ Stop complete")
+                rospy.loginfo("🅿️ PHASE 5: BACKWARD + LEFT turn")
+
+        # PHASE 5: BACKWARD + LEFT
+        elif self.parking_phase == 5:
+            self.set_velocity(self.PARKING_SPEED_BACKWARD, self.PARKING_ANGULAR_SPEED)
+
+            if self._is_imu_valid():
+                if self._check_turn_completed(
+                    self.initial_heading, self.current_heading,
+                    self.PARKING_TARGET_ANGLE_LEFT, self.PARKING_ANGLE_TOLERANCE
+                ):
+                    self._finish_parking()
+                elif elapsed > self.PARKING_TURN_TIMEOUT:
+                    rospy.logwarn("⚠️ Turn timeout")
+                    self._finish_parking()
+            elif elapsed > self.PARKING_TURN_TIMEOUT:
+                self._finish_parking()
+
+    def _finish_parking(self):
+        self.parking_phase = 6
+        self.parking_completed = True
+        self.parking_started = False
+        rospy.loginfo("✅ PARKING COMPLETE!")
+        self.stop_robot()
+
+    def is_completed(self):
+        return self.parking_completed
+
+    def is_detected(self):
+        return self.parking_detected
+
+    def is_active(self):
+        return self.parking_started
+
+    def run(self):
+        if self.check_obstacle():
+            return
+        if self.is_active():
+            self.do_parking()
+        else:
+            rospy.sleep(0.01)
+
+
+========================================
+FILE: ./controllers/traffic_controller.py
+========================================
+
+#!/usr/bin/env python3
+"""
+traffic_controller.py — Traffic light handler with gradual braking.
+Publishes brake_override to take control of velocity during deceleration.
+"""
+
+import rospy
+import threading
+import time
+import math
+from std_msgs.msg import Int32, Bool
+from blobs_msgs.msg import BlobArray
+from geometry_msgs.msg import Twist
+from nav_msgs.msg import Odometry
+from .base_controller import BaseController
+from config.robot_config import (
+    TRAFFIC_GREEN_DURATION,
+    TRAFFIC_YELLOW_DURATION,
+    TRAFFIC_RED_DURATION,
+    TRAFFIC_CYCLE_OFFSET,
+    TRAFFIC_CLOSE_AREA_THRESHOLD,
+    TRAFFIC_LIGHT_POSITION_X,
+    TRAFFIC_LIGHT_POSITION_Y,
+    BRAKING_NORMAL_RATE,
+    BRAKING_EMERGENCY_RATE,
+    BRAKING_SPEED_THRESHOLD,
+)
+
+
+class TrafficController(BaseController):
+    def __init__(self):
+        super().__init__()
+        self.sub_state = rospy.Subscriber('/traffic_state', Int32, self._state_callback)
+        self.sub_blobs = rospy.Subscriber('/new_blobs', BlobArray, self._blob_callback)
+        self.sub_odom = rospy.Subscriber('/odom', Odometry, self._odom_callback)
+        self.pub_emergency = rospy.Publisher('/robot/emergency_stop', Bool, queue_size=1)
+        self.pub_brake_override = rospy.Publisher('/robot/brake_override', Bool, queue_size=1)
+
+        # Internal state
+        self.traffic_detected = False
+        self.traffic_completed = False
+        self.current_state = -1
+        self.detection_time = None
+
+        # Proximity
+        self.CLOSE_AREA_THRESHOLD = TRAFFIC_CLOSE_AREA_THRESHOLD
+        self.is_close = False
+
+        # Distance-based mute
+        self.robot_x = 0.0
+        self.robot_y = 0.0
+        self.traffic_light_x = TRAFFIC_LIGHT_POSITION_X
+        self.traffic_light_y = TRAFFIC_LIGHT_POSITION_Y
+        self.min_distance = float('inf')
+        self.passed_light = False
+
+        # Braking state
+        self.brake_state = 'IDLE'  # IDLE, BRAKING, STOPPED
+        self.brake_start_time = 0
+        self.current_speed = 0.0
+        self.brake_target_speed = 0.0
+        self.brake_duration = 0.0
+
+        # Config
+        self.normal_rate = BRAKING_NORMAL_RATE
+        self.emergency_rate = BRAKING_EMERGENCY_RATE
+        self.speed_threshold = BRAKING_SPEED_THRESHOLD
+
+        # Internal cycle
+        self.cycle_running = False
+        self.external_state = -1
+        self.last_external_time = 0
+        self.GREEN_DURATION = TRAFFIC_GREEN_DURATION
+        self.YELLOW_DURATION = TRAFFIC_YELLOW_DURATION
+        self.RED_DURATION = TRAFFIC_RED_DURATION
+        self.cycle_offset = TRAFFIC_CYCLE_OFFSET
+
+        self._start_cycle()
+
+        rospy.loginfo("✅ TrafficController: gradual braking with override, distance mute")
+
+    def _odom_callback(self, msg):
+        self.robot_x = msg.pose.pose.position.x
+        self.robot_y = msg.pose.pose.position.y
+        vx = msg.twist.twist.linear.x
+        vy = msg.twist.twist.linear.y
+        self.current_speed = math.hypot(vx, vy)
+
+        dist = math.hypot(self.robot_x - self.traffic_light_x,
+                          self.robot_y - self.traffic_light_y)
+        if dist < self.min_distance:
+            self.min_distance = dist
+        else:
+            if self.min_distance < 1.0 and not self.passed_light:
+                self.passed_light = True
+                rospy.loginfo("🚦 Passed traffic light – muting further detections.")
+                self.traffic_completed = True
+                self.pub_emergency.publish(Bool(data=False))
+                self.pub_brake_override.publish(Bool(data=False))
+                self.brake_state = 'IDLE'
+
+    def _start_cycle(self):
+        if self.cycle_running:
+            return
+        self.cycle_running = True
+        t = threading.Thread(target=self._cycle_loop)
+        t.daemon = True
+        t.start()
+
+    def _cycle_loop(self):
+        pub = rospy.Publisher('/traffic_state', Int32, queue_size=10)
+        if self.cycle_offset > 0:
+            rospy.loginfo(f"⏳ Traffic light cycle starts in {self.cycle_offset:.1f}s")
+            time.sleep(self.cycle_offset)
+
+        cycle_start = time.time()
+        phase_start = cycle_start
+        current_state = 0
+        last_log_time = 0
+
+        while self.cycle_running and not rospy.is_shutdown():
+            now = time.time()
+            elapsed = now - cycle_start
+            if elapsed < self.GREEN_DURATION:
+                state = 0
+            elif elapsed < self.GREEN_DURATION + self.YELLOW_DURATION:
+                state = 1
+            elif elapsed < self.GREEN_DURATION + self.YELLOW_DURATION + self.RED_DURATION:
+                state = 2
+            else:
+                cycle_start = now
+                state = 0
+
+            if self.external_state in [0,1,2] and (now - self.last_external_time < 2.0):
+                state = self.external_state
+
+            self.current_state = state
+
+            if state != current_state:
+                current_state = state
+                if state == 0:
+                    rospy.loginfo("🟢 SWITCHING TO GREEN")
+                elif state == 1:
+                    rospy.loginfo("🟡 SWITCHING TO YELLOW")
+                elif state == 2:
+                    rospy.loginfo("🔴 SWITCHING TO RED")
+                pub.publish(Int32(data=state))
+                phase_start = now
+
+            if now - last_log_time >= 1.0:
+                last_log_time = now
+                remaining = 0.0
+                if state == 0:
+                    remaining = max(0, self.GREEN_DURATION - (now - phase_start))
+                    rospy.loginfo(f"🟢 GREEN remaining: {remaining:.1f}s")
+                elif state == 1:
+                    remaining = max(0, self.YELLOW_DURATION - (now - phase_start))
+                    rospy.loginfo(f"🟡 YELLOW remaining: {remaining:.1f}s")
+                elif state == 2:
+                    remaining = max(0, self.RED_DURATION - (now - phase_start))
+                    rospy.loginfo(f"🔴 RED remaining: {remaining:.1f}s")
+
+            time.sleep(0.5)
+
+    def _state_callback(self, msg):
+        if self.passed_light or self.traffic_completed:
+            return
+        self.external_state = msg.data
+        self.last_external_time = time.time()
+        if self.external_state in [0,1,2] and not self.traffic_detected:
+            rospy.loginfo("🚦 Traffic light detected via /traffic_state!")
+            self.traffic_detected = True
+            self.detection_time = time.time()
+
+    def _blob_callback(self, msg):
+        if self.passed_light or self.traffic_completed:
+            return
+        for blob in msg.blobs:
+            if blob.id in [0,1,2]:
+                area = blob.width * blob.height if hasattr(blob, 'width') else getattr(blob, 'size', 10000)
+                self.is_close = area > self.CLOSE_AREA_THRESHOLD
+                if self.is_close:
+                    rospy.loginfo(f"🚦 Traffic light CLOSE (area={area})")
+                if not self.traffic_detected:
+                    self.traffic_detected = True
+                    self.detection_time = time.time()
+                return
+
+    def is_detected(self):
+        return self.traffic_detected
+
+    def is_green(self):
+        return self.traffic_completed
+
+    def _apply_brake(self, rate):
+        """Apply deceleration at given rate, publishing override and speed commands."""
+        if self.brake_state != 'BRAKING':
+            self.brake_state = 'BRAKING'
+            self.brake_start_time = time.time()
+            self.pub_brake_override.publish(Bool(data=True))
+            rospy.loginfo(f"🛞 Braking started (rate={rate:.2f} m/s²)")
+
+        elapsed = time.time() - self.brake_start_time
+        # v = v0 - rate * t, but we don't have v0. Use current_speed as initial.
+        # We'll decrement speed from current to zero over time.
+        # Actually, we need to know the initial speed at start. We'll store it.
+        if self.brake_start_time == time.time():
+            self.brake_target_speed = self.current_speed
+        # Linear deceleration: v = v0 - rate * t
+        new_speed = max(0.0, self.brake_target_speed - rate * elapsed)
+        if new_speed <= 0.01:
+            # Stop
+            self.stop_robot()
+            self.brake_state = 'STOPPED'
+            self.pub_brake_override.publish(Bool(data=False))
+            self.pub_emergency.publish(Bool(data=True))
+            rospy.loginfo("✅ Robot stopped (braking complete)")
+            return
+        # Publish speed command directly
+        twist = Twist()
+        twist.linear.x = new_speed
+        twist.angular.z = 0.0
+        self.pub_vel.publish(twist)
+        rospy.logdebug(f"Braking speed: {new_speed:.3f}")
+
+    def run(self):
+        if self.passed_light or self.traffic_completed:
+            # Ensure we release any override
+            if self.brake_state != 'IDLE':
+                self.pub_brake_override.publish(Bool(data=False))
+                self.pub_emergency.publish(Bool(data=False))
+                self.brake_state = 'IDLE'
+            rospy.sleep(0.01)
+            return
+
+        # Obstacle check (0.2m) – emergency stop if obstacle
+        if self.check_obstacle():
+            self.pub_emergency.publish(Bool(data=True))
+            self.pub_brake_override.publish(Bool(data=False))
+            rospy.sleep(0.01)
+            return
+
+        # If GREEN, clear everything and resume
+        if self.current_state == 0 and self.traffic_detected:
+            if self.brake_state != 'IDLE':
+                rospy.loginfo("🟢 GREEN – Resuming normal operation")
+                self.pub_emergency.publish(Bool(data=False))
+                self.pub_brake_override.publish(Bool(data=False))
+                self.brake_state = 'IDLE'
+                self.traffic_completed = True
+            return
+
+        # If not close, release braking
+        if not self.is_close:
+            if self.brake_state != 'IDLE':
+                rospy.loginfo("✅ Traffic light far – releasing brake")
+                self.pub_emergency.publish(Bool(data=False))
+                self.pub_brake_override.publish(Bool(data=False))
+                self.brake_state = 'IDLE'
+            rospy.sleep(0.01)
+            return
+
+        # Close to light – handle red/yellow
+        state = self.current_state
+        if state == 2:  # RED
+            rate = self.emergency_rate if self.current_speed > self.speed_threshold else self.normal_rate
+            if self.brake_state != 'BRAKING' and self.brake_state != 'STOPPED':
+                rospy.loginfo(f"🔴 RED – Braking with rate {rate:.2f}")
+                self._apply_brake(rate)
+            elif self.brake_state == 'STOPPED':
+                # Keep stopped
+                self.pub_emergency.publish(Bool(data=True))
+                self.pub_brake_override.publish(Bool(data=False))
+            else:
+                # Continue braking
+                self._apply_brake(rate)
+        elif state == 1:  # YELLOW
+            # Decelerate but not necessarily stop (unless red follows quickly)
+            # We'll apply normal braking and keep going slowly, or we can stop.
+            # To be safe, we'll treat yellow as a warning and stop.
+            rate = self.normal_rate
+            if self.brake_state != 'BRAKING' and self.brake_state != 'STOPPED':
+                rospy.loginfo(f"🟡 YELLOW – Decelerating with rate {rate:.2f}")
+                self._apply_brake(rate)
+            elif self.brake_state == 'STOPPED':
+                self.pub_emergency.publish(Bool(data=True))
+                self.pub_brake_override.publish(Bool(data=False))
+            else:
+                self._apply_brake(rate)
+        else:
+            # GREEN (should have been handled)
+            if self.brake_state != 'IDLE':
+                self.pub_emergency.publish(Bool(data=False))
+                self.pub_brake_override.publish(Bool(data=False))
+                self.brake_state = 'IDLE'
+
+        rospy.sleep(0.01)
+
+
+========================================
+FILE: ./controllers/tunnel_controller.py
+========================================
+
+#!/usr/bin/env python3
+"""
+tunnel_controller.py — Проход тоннеля
+"""
+
+import rospy
+import math
+from time import time
+from geometry_msgs.msg import Twist
+from sensor_msgs.msg import LaserScan
+from nav_msgs.msg import Odometry
+from blobs_msgs.msg import BlobArray
+from .base_controller import BaseController
+from services.position_buffer import PositionBuffer
+from services.traverse_player import TraversePlayer
+from services.wall_follower import WallFollower
+from utils.angle_utils import get_angle_delta, rad_to_deg, deg_to_rad
+
+
+class TunnelController(BaseController):
+    def __init__(self):
+        super().__init__()
+
+        self.buffer = PositionBuffer()
+        self.traverse_player = TraversePlayer(speed=0.15, kp_angular=0.8)
+        self.wall_follower = WallFollower(target_distance=0.5, kp=0.8, speed=0.15)
+
+        self.WALL_DISTANCE = 1.0
+        self.TURN_ANGLE = deg_to_rad(90)
+        self.ANGLE_TOLERANCE = deg_to_rad(5)
+        self.TUNNEL_DETECTION_DISTANCE = 5.0
+
+        self.phase = 'IDLE'
+        self.tunnel_detected = False
+        self.tunnel_started = False
+        self.tunnel_completed = False
+
+        self.turn_started = False
+        self.initial_heading = 0.0
+        self.turn_start_time = 0
+
+        self.pose_x = 0.0
+        self.pose_y = 0.0
+        self.current_heading = 0.0
+
+        self.passed_parking = False
+        self.N_POINTS = 3
+
+        rospy.Subscriber('/new_blobs', BlobArray, self._blob_callback)
+        rospy.Subscriber('/odom', Odometry, self._odom_callback)
+
+        rospy.loginfo(f"✅ TunnelController initialized (N_POINTS={self.N_POINTS})")
+
+    def _odom_callback(self, msg):
+        pose = msg.pose.pose
+        self.pose_x = pose.position.x
+        self.pose_y = pose.position.y
+        q = pose.orientation
+        self.current_heading = math.atan2(
+            2 * (q.w * q.z + q.x * q.y),
+            1 - 2 * (q.y * q.y + q.z * q.z)
+        )
+
+    def _blob_callback(self, msg):
+        if self.tunnel_completed or self.tunnel_started:
+            return
+
+        if not self._is_past_parking():
+            return
+
+        for blob in msg.blobs:
+            if blob.id == 3:
+                if 200 < blob.pose.x < 450 and 100 < blob.pose.y < 350:
+                    if self._is_within_tunnel_range():
+                        rospy.loginfo("🚇 TUNNEL SIGN DETECTED!")
+                        self.tunnel_detected = True
+                        self._start_tunnel()
+                        break
+
+    def _is_past_parking(self):
+        return self.pose_x > 0.5 or self.pose_y > 0.5
+
+    def _is_within_tunnel_range(self):
+        tunnel_entrance_x = 2.0
+        tunnel_entrance_y = 0.0
+        distance = math.sqrt(
+            (self.pose_x - tunnel_entrance_x)**2 +
+            (self.pose_y - tunnel_entrance_y)**2
+        )
+        return distance < self.TUNNEL_DETECTION_DISTANCE
+
+    def _start_tunnel(self):
+        self.tunnel_started = True
+        self.phase = 'TRAVERSE'
+        points = self.buffer.get_last_n_points(self.N_POINTS)
+        if len(points) >= 2:
+            rospy.loginfo(f"🚇 Starting TraversePlayer with {len(points)} points")
+            self.traverse_player.start(points, num_steps=20)
+        else:
+            rospy.logwarn(f"⚠️ Not enough points (got {len(points)}, need >=2)")
+            self.phase = 'APPROACH'
+
+    def _is_at_wall(self):
+        distances = self.wall_follower.get_distances()
+        return distances['left'] < self.WALL_DISTANCE
+
+    def _check_turn_complete(self):
+        delta = get_angle_delta(self.initial_heading, self.current_heading)
+        return abs(delta) >= abs(self.TURN_ANGLE) - self.ANGLE_TOLERANCE
+
+    def is_detected(self):
+        return self.tunnel_detected
+
+    def is_completed(self):
+        return self.tunnel_completed
+
+    def set_parking_completed(self):
+        rospy.loginfo("🚇 Parking completed, enabling tunnel detection")
+        self.passed_parking = True
+
+    def run(self):
+        if self.check_obstacle():   # global obstacle check
+            return
+        if self.tunnel_completed or not self.tunnel_started:
+            return
+        self._process_phase()
+        rospy.sleep(0.01)
+
+    def _process_phase(self):
+        if self.phase == 'TRAVERSE':
+            if self.traverse_player.is_running():
+                done = self.traverse_player.step(self.current_heading)
+                if done:
+                    rospy.loginfo("🚇 TraversePlayer complete, approaching wall...")
+                    self.phase = 'APPROACH'
+                    self.wall_follower.start()
+            else:
+                rospy.logwarn("⚠️ TraversePlayer not running, switching to APPROACH")
+                self.phase = 'APPROACH'
+                self.wall_follower.start()
+
+        elif self.phase == 'APPROACH':
+            if not self.wall_follower.is_active:
+                self.wall_follower.start()
+
+            if self._is_at_wall():
+                rospy.loginfo(f"🚇 Wall reached! (distance < {self.WALL_DISTANCE}m)")
+                self.wall_follower.stop()
+                self.phase = 'TURN'
+                self.turn_started = False
+                self.turn_start_time = time()
+                rospy.loginfo("🚇 Starting RIGHT turn 90°")
+            else:
+                self.wall_follower.step()
+
+        elif self.phase == 'TURN':
+            if not self.turn_started:
+                self.initial_heading = self.current_heading
+                self.turn_started = True
+                self.turn_start_time = time()
+                rospy.loginfo("🔄 Turning right 90°...")
+
+            velocity = Twist()
+            velocity.linear.x = 0.05
+            velocity.angular.z = -0.5
+            self.pub_vel.publish(velocity)
+
+            if self._check_turn_complete():
+                rospy.loginfo("✅ Right turn complete!")
+                self.phase = 'WALL_FOLLOW'
+                self.turn_started = False
+                self.wall_follower.start()
+                rospy.loginfo("🚇 Starting wall follow")
+            elif time() - self.turn_start_time > 4.0:
+                rospy.logwarn("⚠️ Turn timeout, switching to wall follow")
+                self.phase = 'WALL_FOLLOW'
+                self.turn_started = False
+                self.wall_follower.start()
+
+        elif self.phase == 'WALL_FOLLOW':
+            if self.wall_follower.is_exit_detected(threshold=1.5):
+                rospy.loginfo("🚇 Exit detected! Leaving tunnel...")
+                self.phase = 'EXIT'
+                self.wall_follower.stop()
+            else:
+                self.wall_follower.step()
+
+        elif self.phase == 'EXIT':
+            if self.pose_x > 2.0:
+                self._finish_tunnel()
+            else:
+                velocity = Twist()
+                velocity.linear.x = 0.15
+                velocity.angular.z = 0.0
+                self.pub_vel.publish(velocity)
+
+    def _finish_tunnel(self):
+        self.tunnel_completed = True
+        self.tunnel_started = False
+        self.stop_robot()
+        rospy.loginfo("✅ TUNNEL COMPLETE!")
+
+
+========================================
+FILE: ./__init__.py
+========================================
+
+#!/usr/bin/env python3
+from .controllers import *
+from .services import *
+from .utils import *
+
+__all__ = [
+    'BaseController',
+    'LineFollowController',
+    'TrafficController',
+    'ParkingController',
+    'TunnelController',
+    'PositionBuffer',
+    'TraversePlayer',
+    'WallFollower',
+    'TrafficLightNode',
+    'normalize_angle',
+    'get_angle_delta',
+    'rad_to_deg',
+    'deg_to_rad',
+    'is_green_traffic_light',
+    'is_parking_sign',
+    'is_tunnel_sign',
+    'is_near_sign',
+]
+
+
+
+========================================
+FILE: ./robot_fsm.py
+========================================
+
+#!/usr/bin/env python3
+"""
+robot_fsm.py — Конечный автомат (ядро системы)
+"""
+
+import rospy
+from controllers.line_follow_controller import LineFollowController
+from controllers.traffic_controller import TrafficController
+from controllers.parking_controller import ParkingController
+from controllers.tunnel_controller import TunnelController
+
+
+class RobotFSM:
+    def __init__(self):
+        rospy.init_node('robot_fsm')
+        
+        self.line_follow = LineFollowController()
+        self.traffic = TrafficController()
+        self.parking = ParkingController()
+        self.tunnel = TunnelController()
+        
+        self.STATES = {
+            'LINE_FOLLOW': 0,
+            'TRAFFIC': 1,
+            'PARKING': 2,
+            'TUNNEL': 3,
+            'DONE': 4
+        }
+        
+        self.current_state = self.STATES['LINE_FOLLOW']
+        self.traffic_count = 0
+        self.parking_completed = False
+        self.mission_complete = False
+        self.rate = rospy.Rate(10)
+        
+        rospy.loginfo("🚦 RobotFSM initialized")
+
+    def run(self):
+        while not rospy.is_shutdown() and not self.mission_complete:
+            
+            if self.current_state == self.STATES['LINE_FOLLOW']:
+                self.line_follow.run()
+                
+                # Debug: print detection status every 2 seconds
+                rospy.loginfo_throttle(2, f"🔍 Traffic: {self.traffic.is_detected()}, Parking: {self.parking.is_detected()}, Tunnel: {self.tunnel.is_detected()}")
+                
+                # Traffic light detection
+                if self.traffic_count == 0 and self.traffic.is_detected():
+                    rospy.loginfo("➡️ TRAFFIC detected")
+                    self.current_state = self.STATES['TRAFFIC']
+                
+                # Parking sign detection
+                elif self.traffic_count > 0 and not self.parking_completed and self.parking.is_detected():
+                    rospy.loginfo("➡️ PARKING sign detected")
+                    self.current_state = self.STATES['PARKING']
+                
+                # Tunnel sign detection
+                elif self.parking_completed and self.tunnel.is_detected():
+                    rospy.loginfo("➡️ TUNNEL sign detected")
+                    self.current_state = self.STATES['TUNNEL']
+            
+            elif self.current_state == self.STATES['TRAFFIC']:
+                self.traffic.run()
+                if self.traffic.is_green():
+                    rospy.loginfo("🟢 GREEN! Moving on...")
+                    self.traffic_count += 1
+                    self.current_state = self.STATES['LINE_FOLLOW']
+            
+            elif self.current_state == self.STATES['PARKING']:
+                self.parking.run()
+                if self.parking.is_completed():
+                    rospy.loginfo("✅ PARKING complete")
+                    self.parking_completed = True
+                    self.current_state = self.STATES['LINE_FOLLOW']
+            
+            elif self.current_state == self.STATES['TUNNEL']:
+                self.tunnel.run()
+                if self.tunnel.is_completed():
+                    rospy.loginfo("✅ TUNNEL complete")
+                    self.current_state = self.STATES['DONE']
+            
+            elif self.current_state == self.STATES['DONE']:
+                rospy.loginfo("🏁 MISSION COMPLETE")
+                self.line_follow.stop_robot()
+                self.mission_complete = True
+            
+            self.rate.sleep()
+
+
+if __name__ == '__main__':
+    try:
+        fsm = RobotFSM()
+        fsm.run()
+    except rospy.ROSInterruptException:
+        pass
+
+
+========================================
+FILE: ./services/__init__.py
+========================================
+
+#!/usr/bin/env python3
+from .position_buffer import PositionBuffer
+from .traverse_player import TraversePlayer
+from .wall_follower import WallFollower
+from .traffic_light_node import TrafficLightNode
+
+__all__ = [
+    'PositionBuffer',
+    'TraversePlayer',
+    'WallFollower',
+    'TrafficLightNode',
+]
+
+
+
+========================================
+FILE: ./services/position_buffer.py
+========================================
+
+#!/usr/bin/env python3
+"""
+position_buffer.py — Кольцевой буфер позиций
+Записывает позиции из /odom с интервалом 1 секунда
+Хранит последние 5 точек
+"""
+
+import rospy
+import math
+from collections import deque
+from nav_msgs.msg import Odometry
+
+
+class PositionBuffer:
+    def __init__(self, buffer_size=5, interval=1.0):
+        """
+        Args:
+            buffer_size: int — максимальное количество точек (по умолчанию 5)
+            interval: float — интервал записи в секундах (по умолчанию 1.0)
+        """
+        self.buffer = deque(maxlen=buffer_size)
+        self.interval = interval
+        self.last_record = 0.0
+        self.current_heading = 0.0
+        self.current_x = 0.0
+        self.current_y = 0.0
+        self.is_initialized = False
+
+        rospy.Subscriber('/odom', Odometry, self._odom_callback)
+        rospy.loginfo(f"✅ PositionBuffer initialized (size={buffer_size}, interval={interval}s)")
+        return
+
+    def _odom_callback(self, msg):
+        """Callback для /odom — записывает позиции с интервалом"""
+        now = rospy.get_time()
+        
+        # Обновляем текущие значения всегда
+        pose = msg.pose.pose
+        self.current_x = pose.position.x
+        self.current_y = pose.position.y
+        self.current_heading = self._get_yaw(pose.orientation)
+        self.is_initialized = True
+        
+        # Записываем в буфер только с интервалом
+        if now - self.last_record >= self.interval:
+            self.buffer.append({
+                'x': self.current_x,
+                'y': self.current_y,
+                'theta': self.current_heading,
+                'time': now
+            })
+            self.last_record = now
+            rospy.logdebug(f"📝 Position recorded: ({self.current_x:.2f}, {self.current_y:.2f})")
+        return
+
+
+    def _get_yaw(self, orientation):
+        """Извлекает yaw (рысканье) из кватерниона"""
+        q = orientation
+        return math.atan2(
+            2 * (q.w * q.z + q.x * q.y),
+            1 - 2 * (q.y * q.y + q.z * q.z)
+        )
+
+
+    def get_recent_path(self):
+        """
+        Возвращает все точки из буфера в порядке записи
+        
+        Returns:
+            list — список словарей {x, y, theta, time}
+        """
+        return list(self.buffer)
+
+
+    def get_last_n_points(self, n):
+        """
+        Возвращает последние N точек из буфера
+        
+        Args:
+            n: int — количество точек (2, 4 или 5)
+            
+        Returns:
+            list — последние N точек {x, y, theta, time}
+        """
+        if n <= 0 or n > len(self.buffer):
+            rospy.logwarn(f"⚠️ Запрошено {n} точек, доступно {len(self.buffer)}")
+            return list(self.buffer)
+        
+        return list(self.buffer)[-n:]
+
+
+    def get_point(self, index):
+        """
+        Возвращает точку по индексу (0 = самая старая)
+        
+        Args:
+            index: int — индекс от 0 до len(buffer)-1
+            
+        Returns:
+            dict — точка {x, y, theta, time} или None
+        """
+        if not self.buffer or index < 0 or index >= len(self.buffer):
+            return None
+        return self.buffer[index]
+
+
+    def get_latest(self):
+        """
+        Возвращает последнюю записанную точку
+        
+        Returns:
+            dict — последняя точка или None
+        """
+        if not self.buffer:
+            return None
+        return self.buffer[-1]
+
+
+    def get_current_pose(self):
+        """
+        Возвращает текущую позицию (без записи в буфер)
+        
+        Returns:
+            dict — {x, y, theta} или None
+        """
+        if not self.is_initialized:
+            return None
+        return {
+            'x': self.current_x,
+            'y': self.current_y,
+            'theta': self.current_heading
+        }
+
+
+    def clear(self):
+        """Очищает буфер"""
+        self.buffer.clear()
+        rospy.loginfo("🧹 PositionBuffer cleared")
+        return
+
+
+    def size(self):
+        """Возвращает текущее количество точек в буфере"""
+        return len(self.buffer)
+
+
+    def is_full(self):
+        """Проверяет, заполнен ли буфер"""
+        return len(self.buffer) == self.buffer.maxlen
+
+
+
+========================================
+FILE: ./services/traffic_light_node.py
+========================================
+
+#!/usr/bin/env python3
+"""
+traffic_light_node.py — Светофор работает по своему внутреннему циклу
+"""
+
+import rospy
+import time
+import threading
+from std_msgs.msg import Int32
+
+
+class TrafficLightNode:
+    def __init__(self):
+        self.state = 'GREEN'
+        self.STATES = {'GREEN': 0, 'YELLOW': 1, 'RED': 2}
+        self.pub_state = rospy.Publisher('/traffic_state', Int32, queue_size=10)
+        
+        self.GREEN_DURATION = 5.0
+        self.YELLOW_DURATION = 0.5
+        self.RED_DURATION = 4.0
+        
+        self.running = True
+        self.thread = threading.Thread(target=self._cycle)
+        self.thread.daemon = True
+        self.thread.start()
+        
+        rospy.loginfo("🚦 TrafficLight: started autonomous cycle")
+        self._publish_state()
+
+    def _publish_state(self):
+        self.pub_state.publish(Int32(data=self.STATES[self.state]))
+
+    def _cycle(self):
+        while self.running and not rospy.is_shutdown():
+            self.state = 'GREEN'
+            self._publish_state()
+            rospy.loginfo("🟢 GREEN")
+            time.sleep(self.GREEN_DURATION)
+            
+            if not self.running:
+                break
+            
+            self.state = 'YELLOW'
+            self._publish_state()
+            rospy.loginfo("🟡 YELLOW")
+            time.sleep(self.YELLOW_DURATION)
+            
+            if not self.running:
+                break
+            
+            self.state = 'RED'
+            self._publish_state()
+            rospy.loginfo("🔴 RED")
+            time.sleep(self.RED_DURATION)
+
+    def stop(self):
+        self.running = False
+
+
+========================================
+FILE: ./services/traverse_player.py
+========================================
+
+#!/usr/bin/env python3
+"""
+traverse_player.py — Движение по прямой с интерполяцией
+Использует N точек из PositionBuffer (2, 4 или 5)
+Строит прямую линию между первой и последней точкой
+Фиксирует массив при создании (НЕ обновляется)
+"""
+
+import rospy
+import math
+from geometry_msgs.msg import Twist
+from utils.angle_utils import normalize_angle
+
+
+class TraversePlayer:
+    def __init__(self, speed=0.15, kp_angular=0.8):
+        """
+        Args:
+            speed: float — линейная скорость (м/с)
+            kp_angular: float — коэффициент пропорциональности для угла
+        """
+        self.pub_vel = rospy.Publisher('/cmd_vel', Twist, queue_size=1)
+        self.speed = speed
+        self.kp_angular = kp_angular
+        
+        # Фиксированный массив точек (устанавливается при вызове start)
+        self.fixed_points = None
+        self.is_active = False
+        self.interpolation_steps = 20
+        self.current_step = 0
+        self.target_angle = 0.0
+        
+        rospy.loginfo(f"✅ TraversePlayer initialized (speed={speed}, kp={kp_angular})")
+
+    def start(self, points, num_steps=20):
+        """
+        Запускает движение по интерполяции
+        
+        Args:
+            points: list — список точек из PositionBuffer
+            num_steps: int — количество шагов интерполяции
+        
+        Returns:
+            bool — True если успешно запущен
+        """
+        if not points or len(points) < 2:
+            rospy.logwarn("⚠️ Недостаточно точек для интерполяции")
+            return False
+        
+        # ФИКСИРУЕМ массив точек (НЕ ОБНОВЛЯЕТСЯ)
+        self.fixed_points = list(points)
+        self.interpolation_steps = max(2, num_steps)
+        self.current_step = 0
+        self.is_active = True
+        
+        # Вычисляем целевую ориентацию (по первой и последней точке)
+        first = self.fixed_points[0]
+        last = self.fixed_points[-1]
+        dx = last['x'] - first['x']
+        dy = last['y'] - first['y']
+        self.target_angle = math.atan2(dy, dx)
+        
+        rospy.loginfo(f"🚀 TraversePlayer started with {len(points)} points, target_angle={math.degrees(self.target_angle):.1f}°")
+        rospy.loginfo(f"📌 Points FIXED (will not update): {len(points)} points")
+        
+        return True
+
+    def step(self, current_theta):
+        """
+        Выполняет один шаг интерполяции
+        
+        Args:
+            current_theta: float — текущая ориентация робота (рад)
+            
+        Returns:
+            bool — True если движение завершено
+        """
+        if not self.is_active:
+            return True
+        
+        if self.current_step >= self.interpolation_steps:
+            self._stop()
+            rospy.loginfo("✅ TraversePlayer: interpolation complete")
+            return True
+        
+        # Вычисляем целевые координаты на шаге
+        t = self.current_step / self.interpolation_steps
+        first = self.fixed_points[0]
+        last = self.fixed_points[-1]
+        
+        target_x = first['x'] + t * (last['x'] - first['x'])
+        target_y = first['y'] + t * (last['y'] - first['y'])
+        
+        # Управление по углу
+        error = normalize_angle(self.target_angle - current_theta)
+        
+        twist = Twist()
+        twist.linear.x = self.speed
+        twist.angular.z = self.kp_angular * error
+        
+        # Ограничение угловой скорости
+        max_angular = 1.0
+        if abs(twist.angular.z) > max_angular:
+            twist.angular.z = max_angular if twist.angular.z > 0 else -max_angular
+        
+        self.pub_vel.publish(twist)
+        
+        rospy.logdebug(f"🔄 Step {self.current_step}/{self.interpolation_steps}, target_angle={math.degrees(self.target_angle):.1f}°, error={math.degrees(error):.1f}°")
+        
+        self.current_step += 1
+        return False
+
+    def _stop(self):
+        """Останавливает робота и завершает режим"""
+        twist = Twist()
+        twist.linear.x = 0.0
+        twist.angular.z = 0.0
+        self.pub_vel.publish(twist)
+        self.is_active = False
+
+    def stop(self):
+        """Принудительная остановка"""
+        self._stop()
+        rospy.loginfo("⏹️ TraversePlayer stopped")
+
+    def is_running(self):
+        """Возвращает True если активен"""
+        return self.is_active
+
+    def get_progress(self):
+        """
+        Возвращает прогресс интерполяции
+        
+        Returns:
+            float — прогресс от 0.0 до 1.0
+        """
+        if self.interpolation_steps == 0:
+            return 0.0
+        return self.current_step / self.interpolation_steps
+
+
+
+========================================
+FILE: ./services/wall_follower.py
+========================================
+
+#!/usr/bin/env python3
+"""
+wall_follower.py — Следование вдоль левой стены
+Использует данные /scan для контроля дистанции
+"""
+
+import rospy
+from geometry_msgs.msg import Twist
+from sensor_msgs.msg import LaserScan
+
+
+class WallFollower:
+    def __init__(self, target_distance=0.5, kp=0.8, speed=0.15):
+        """
+        Args:
+            target_distance: float — целевое расстояние до стены (м)
+            kp: float — коэффициент пропорциональности
+            speed: float — линейная скорость (м/с)
+        """
+        self.pub_vel = rospy.Publisher('/cmd_vel', Twist, queue_size=1)
+        self.target_distance = target_distance
+        self.kp = kp
+        self.speed = speed
+        
+        self.is_active = False
+        self.left_distance = 2.0
+        self.right_distance = 2.0
+        self.front_distance = 3.0
+        
+        rospy.Subscriber('/scan', LaserScan, self._scan_callback)
+        rospy.loginfo(f"✅ WallFollower initialized (target={target_distance}m, kp={kp})")
+
+    def _scan_callback(self, msg):
+        """Callback для /scan — обновляет расстояния до стен"""
+        if not self.is_active:
+            return
+        
+        # Левая стена (индексы 80-100, примерно -90°)
+        left_indices = slice(80, 100)
+        left_ranges = msg.ranges[left_indices]
+        left_ranges = [r for r in left_ranges if r > 0.1 and r < 10.0]
+        if left_ranges:
+            self.left_distance = min(left_ranges)
+        
+        # Правая стена (индексы -100 до -80, примерно +90°)
+        right_indices = slice(-100, -80) if len(msg.ranges) >= 100 else slice(0, 20)
+        right_ranges = msg.ranges[right_indices]
+        right_ranges = [r for r in right_ranges if r > 0.1 and r < 10.0]
+        if right_ranges:
+            self.right_distance = min(right_ranges)
+        
+        # Передняя стена (индексы 0-10, примерно 0°)
+        front_ranges = msg.ranges[0:10]
+        front_ranges = [r for r in front_ranges if r > 0.1 and r < 10.0]
+        if front_ranges:
+            self.front_distance = min(front_ranges)
+
+    def start(self):
+        """Запускает режим следования вдоль стены"""
+        self.is_active = True
+        rospy.loginfo("🚀 WallFollower started")
+
+    def stop(self):
+        """Останавливает режим следования"""
+        self.is_active = False
+        twist = Twist()
+        twist.linear.x = 0.0
+        twist.angular.z = 0.0
+        self.pub_vel.publish(twist)
+        rospy.loginfo("⏹️ WallFollower stopped")
+
+    def step(self):
+        """
+        Выполняет один шаг следования вдоль стены
+        
+        Returns:
+            bool — True если нужно продолжать, False если препятствие
+        """
+        if not self.is_active:
+            return False
+        
+        twist = Twist()
+        
+        # Проверка препятствия спереди
+        if self.front_distance < 0.3:
+            rospy.logwarn("⚠️ Obstacle detected! Stopping.")
+            self.stop()
+            return False
+        
+        # Ошибка по дистанции до левой стены
+        error = self.target_distance - self.left_distance
+        
+        # Управление
+        twist.linear.x = self.speed
+        
+        # Если слишком близко к левой стене — поворачиваем вправо
+        # Если слишком далеко — поворачиваем влево
+        twist.angular.z = self.kp * error
+        
+        # Ограничение угловой скорости
+        max_angular = 0.8
+        if abs(twist.angular.z) > max_angular:
+            twist.angular.z = max_angular if twist.angular.z > 0 else -max_angular
+        
+        self.pub_vel.publish(twist)
+        
+        rospy.logdebug(f"🧱 Wall follow: left={self.left_distance:.2f}m, right={self.right_distance:.2f}m, front={self.front_distance:.2f}m")
+        
+        return True
+
+    def get_distances(self):
+        """
+        Возвращает текущие расстояния до стен
+        
+        Returns:
+            dict — {left, right, front}
+        """
+        return {
+            'left': self.left_distance,
+            'right': self.right_distance,
+            'front': self.front_distance
+        }
+
+    def is_near_wall(self, distance=1.0):
+        """
+        Проверяет, находится ли робот на указанном расстоянии от левой стены
+        
+        Args:
+            distance: float — порог расстояния (м)
+            
+        Returns:
+            bool — True если расстояние до левой стены < порога
+        """
+        return self.left_distance < distance
+
+    def is_exit_detected(self, threshold=1.5):
+        """
+        Проверяет, выехал ли робот из тоннеля
+        (стена исчезла с обеих сторон)
+        
+        Args:
+            threshold: float — порог расстояния (м)
+            
+        Returns:
+            bool — True если выход обнаружен
+        """
+        return self.left_distance > threshold and self.right_distance > threshold
+
+
+
+========================================
+FILE: ./utils/angle_utils.py
+========================================
+
+#!/usr/bin/env python3
+"""
+angle_utils.py — Утилиты для работы с углами
+Чистые функции, без состояния
+"""
+
+import math
+
+
+def normalize_angle(angle):
+    """
+    Приводит угол к диапазону [-π, π]
+    
+    Args:
+        angle: float — угол в радианах
+        
+    Returns:
+        float — нормализованный угол
+    """
+    while angle > math.pi:
+        angle -= 2 * math.pi
+    while angle < -math.pi:
+        angle += 2 * math.pi
+    return angle
+
+
+def get_angle_delta(start, current):
+    """
+    Вычисляет разницу между текущим и начальным углом
+    с нормализацией
+    
+    Args:
+        start: float — начальный угол (рад)
+        current: float — текущий угол (рад)
+        
+    Returns:
+        float — нормализованная разница (рад)
+    """
+    return normalize_angle(current - start)
+
+
+def rad_to_deg(rad):
+    """Перевод радиан в градусы"""
+    return math.degrees(rad)
+
+
+def deg_to_rad(deg):
+    """Перевод градусов в радианы"""
+    return math.radians(deg)
+
+
+def is_angle_reached(current, target, tolerance):
+    """
+    Проверяет, достигнут ли целевой угол с допуском
+    
+    Args:
+        current: float — текущий угол (рад)
+        target: float — целевой угол (рад)
+        tolerance: float — допуск (рад)
+        
+    Returns:
+        bool — True если угол достигнут
+    """
+    delta = abs(normalize_angle(current - target))
+    return delta <= tolerance
+
+
+def angle_difference(a, b):
+    """
+    Вычисляет минимальную разницу между двумя углами
+    
+    Args:
+        a: float — первый угол (рад)
+        b: float — второй угол (рад)
+        
+    Returns:
+        float — минимальная разница (рад)
+    """
+    return normalize_angle(a - b)
+
+
+
+========================================
+FILE: ./utils/blob_utils.py
+========================================
+
+#!/usr/bin/env python3
+"""
+blob_utils.py — Утилиты для детекции blobs (знаков)
+Чистые функции, без состояния
+"""
+
+
+def is_near_sign(blob, center_min=200, center_max=450):
+    """
+    Проверяет, находится ли blob в зоне детекции
+    
+    Args:
+        blob: Blob — объект из /new_blobs
+        center_min: int — минимальная координата x
+        center_max: int — максимальная координата x
+        
+    Returns:
+        bool — True если blob в зоне
+    """
+    return center_min < blob.pose.x < center_max
+
+
+def is_green_traffic_light(blob):
+    """
+    Проверяет, является ли blob зеленым светофором
+    
+    Args:
+        blob: Blob — объект из /new_blobs
+        
+    Returns:
+        bool — True если это зеленый светофор
+    """
+    return blob.id == 0
+
+
+def is_parking_sign(blob):
+    """
+    Проверяет, является ли blob знаком парковки
+    
+    Args:
+        blob: Blob — объект из /new_blobs
+        
+    Returns:
+        bool — True если это знак парковки
+    """
+    return blob.id == 2
+
+
+def is_tunnel_sign(blob):
+    """
+    Проверяет, является ли blob знаком тоннеля
+    
+    Args:
+        blob: Blob — объект из /new_blobs
+        
+    Returns:
+        bool — True если это знак тоннеля
+    """
+    return blob.id == 3
+
+
+def is_any_sign(blob):
+    """
+    Проверяет, является ли blob любым значимым знаком
+    
+    Args:
+        blob: Blob — объект из /new_blobs
+        
+    Returns:
+        bool — True если это любой из знаков (0, 2, 3)
+    """
+    return blob.id in (0, 2, 3)
+
+
+def get_sign_type(blob):
+    """
+    Возвращает тип знака в виде строки
+    
+    Args:
+        blob: Blob — объект из /new_blobs
+        
+    Returns:
+        str — 'traffic_light', 'parking', 'tunnel', или 'unknown'
+    """
+    if is_green_traffic_light(blob):
+        return 'traffic_light'
+    elif is_parking_sign(blob):
+        return 'parking'
+    elif is_tunnel_sign(blob):
+        return 'tunnel'
+    else:
+        return 'unknown'
+
+
+
+========================================
+FILE: ./utils/__init__.py
+========================================
+
+#!/usr/bin/env python3
+from .angle_utils import normalize_angle, get_angle_delta, rad_to_deg, deg_to_rad
+from .blob_utils import is_green_traffic_light, is_parking_sign, is_tunnel_sign, is_near_sign
+
+__all__ = [
+    'normalize_angle',
+    'get_angle_delta',
+    'rad_to_deg',
+    'deg_to_rad',
+    'is_green_traffic_light',
+    'is_parking_sign',
+    'is_tunnel_sign',
+    'is_near_sign',
+]
+
+

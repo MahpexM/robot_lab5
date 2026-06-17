@@ -1,7 +1,6 @@
 #!/usr/bin/env python3
 """
 traffic_light_node.py — Светофор работает по своему внутреннему циклу
-Никаких триггеров от робота!
 """
 
 import rospy
@@ -16,7 +15,6 @@ class TrafficLightNode:
         self.STATES = {'GREEN': 0, 'YELLOW': 1, 'RED': 2}
         self.pub_state = rospy.Publisher('/traffic_state', Int32, queue_size=10)
         
-        # Параметры цикла (реалистичные)
         self.GREEN_DURATION = 5.0
         self.YELLOW_DURATION = 0.5
         self.RED_DURATION = 4.0
@@ -34,7 +32,6 @@ class TrafficLightNode:
 
     def _cycle(self):
         while self.running and not rospy.is_shutdown():
-            # GREEN
             self.state = 'GREEN'
             self._publish_state()
             rospy.loginfo("🟢 GREEN")
@@ -43,7 +40,6 @@ class TrafficLightNode:
             if not self.running:
                 break
             
-            # YELLOW
             self.state = 'YELLOW'
             self._publish_state()
             rospy.loginfo("🟡 YELLOW")
@@ -52,7 +48,6 @@ class TrafficLightNode:
             if not self.running:
                 break
             
-            # RED
             self.state = 'RED'
             self._publish_state()
             rospy.loginfo("🔴 RED")
