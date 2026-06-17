@@ -1,20 +1,20 @@
 #!/usr/bin/env python3
 """
-Утилиты для работы с углами
+angle_utils.py — Утилиты для работы с углами
+Чистые функции, без состояния
 """
 
 import math
 
 
-
 def normalize_angle(angle):
     """
-    Приводит угол к диапазону [-pi, pi]
+    Приводит угол к диапазону [-π, π]
     
-    Аргументы:
+    Args:
         angle: float — угол в радианах
-    
-    Возвращает:
+        
+    Returns:
         float — нормализованный угол
     """
     while angle > math.pi:
@@ -26,24 +26,54 @@ def normalize_angle(angle):
 
 def get_angle_delta(start, current):
     """
-    Вычисляет разницу между двумя углами с учётом перехода через 0
+    Вычисляет разницу между текущим и начальным углом
+    с нормализацией
     
-    Аргументы:
-        start: float — начальный угол
-        current: float — текущий угол
-    
-    Возвращает:
-        float — разница углов в радианах
+    Args:
+        start: float — начальный угол (рад)
+        current: float — текущий угол (рад)
+        
+    Returns:
+        float — нормализованная разница (рад)
     """
-    delta = current - start
-    return normalize_angle(delta)
+    return normalize_angle(current - start)
 
 
 def rad_to_deg(rad):
-    """Переводит радианы в градусы"""
+    """Перевод радиан в градусы"""
     return math.degrees(rad)
 
 
 def deg_to_rad(deg):
-    """Переводит градусы в радианы"""
+    """Перевод градусов в радианы"""
     return math.radians(deg)
+
+
+def is_angle_reached(current, target, tolerance):
+    """
+    Проверяет, достигнут ли целевой угол с допуском
+    
+    Args:
+        current: float — текущий угол (рад)
+        target: float — целевой угол (рад)
+        tolerance: float — допуск (рад)
+        
+    Returns:
+        bool — True если угол достигнут
+    """
+    delta = abs(normalize_angle(current - target))
+    return delta <= tolerance
+
+
+def angle_difference(a, b):
+    """
+    Вычисляет минимальную разницу между двумя углами
+    
+    Args:
+        a: float — первый угол (рад)
+        b: float — второй угол (рад)
+        
+    Returns:
+        float — минимальная разница (рад)
+    """
+    return normalize_angle(a - b)

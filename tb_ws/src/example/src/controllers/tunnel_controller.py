@@ -1,340 +1,319 @@
-# tunnel_controller.py — ПОЛНОСТЬЮ ИСПРАВЛЕННЫЙ
-
 #!/usr/bin/env python3
 """
-Модуль: tunnel_controller.py
-Описание: Управление туннелем с возвратом на линию
+tunnel_controller.py — Проход тоннеля
+Подфазы:
+  1. TraversePlayer (СРАЗУ после знака тоннеля)
+  2. Approach wall (/scan < 1 м)
+  3. Right turn 90° (IMU)
+  4. WallFollower (левая стена)
+  5. Exit detection
 """
 
 import rospy
 import math
 from time import time
-from blobs_msgs.msg import BlobArray
-from sensor_msgs.msg import LaserScan, Imu
-from nav_msgs.msg import Odometry
 from geometry_msgs.msg import Twist
-
-from controllers.base_controller import BaseController
-from utils.blob_utils import is_tunnel_sign, is_near_sign
-from utils.angle_utils import deg_to_rad, get_angle_delta, rad_to_deg
-
-
-class TunnelController(BaseController):
-    def __init__(self):
-        super().__init__()
-
-        rospy.Subscriber('/new_blobs', BlobArray, self.cb_blob)
-        rospy.Subscriber('/scan', LaserScan, self.cb_scan)
-        rospy.Subscriber('/odom', Odometry, self.cb_odom)
-        rospy.Subscriber('/imu', Imu, self.cb_imu)
-
-        # ===== НАСТРОЙКИ =====
-        self.WALL_FRONT_THRESHOLD = 0.8
-        self.WALL_DISTANCE = 0.5
-        self.TUNNEL_SPEED = 0.15
-        self.TUNNEL_TURN_SPEED = 0.4
-
-        # ВОЗВРАТ НА ЛИНИЮ
-        self.RETURN_DRIVE = 2.5
-        self.RETURN_ANGLE = deg_to_rad(45)
-
-        # ===== ПЕРЕМЕННЫЕ =====
-        self.scan_front = 0.0
-        self.scan_right = 0.0
-        self.pose_x = 0.0
-        self.current_heading = 0.0
-        self.initial_heading = 0.0
-        self.imu_available = False
-
-        self.tunnel_mode = False
-        self.tunnel_phase = 0
-        self.tunnel_time = 0
-        self.tunnel_completed = False
-
-        rospy.loginfo("✅ TunnelController (возврат на линию)")
-
-    def cb_imu(self, msg):
-        q = msg.orientation
-        self.current_heading = math.atan2(2*(q.w*q.z + q.x*q.y), 1 - 2*(q.y*q.y + q.z*q.z))
-        self.imu_available = True
-
-    def cb_odom(self, msg):
-        self.pose_x = msg.pose.pose.position.x
-
-    def cb_scan(self, msg):
-        self.scan_front = min(msg.ranges[0:10])
-        self.scan_right = min(msg.ranges[-100:-80])
-        if self.tunnel_mode:
-            self.do_tunnel()
-
-    def cb_blob(self, msg):
-        if self.tunnel_completed:
-            return
-        for blob in msg.blobs:
-            if is_tunnel_sign(blob) and is_near_sign(blob):
-                if not self.tunnel_mode:
-                    rospy.loginfo("🚇 ВЪЕЗД В ТУННЕЛЬ!")
-                    self.start_tunnel()
-                break
-
-    def start_tunnel(self):
-        self.tunnel_mode = True
-        self.tunnel_phase = 1
-        self.tunnel_time = time()
-
-    def check_turn(self, initial, current, target, tol):
-        return abs(get_angle_delta(initial, current)) >= abs(target) - tol
-
-    def do_tunnel(self):
-        now = time()
-        elapsed = now - self.tunnel_time
-        velocity = Twist()
-
-        # ФАЗА 1: ПРЯМО ДО СТЕНЫ
-        if self.tunnel_phase == 1:
-            velocity.linear.x = self.TUNNEL_SPEED
-            velocity.angular.z = 0.0
-            if self.scan_front < self.WALL_FRONT_THRESHOLD:
-                self.tunnel_phase = 2
-                self.tunnel_time = now
-                rospy.loginfo("🚇 ПОВОРОТ ВПРАВО")
-
-        # ФАЗА 2: ПОВОРОТ ВПРАВО
-        elif self.tunnel_phase == 2:
-            velocity.linear.x = self.TUNNEL_SPEED * 0.8
-            velocity.angular.z = -self.TUNNEL_TURN_SPEED
-            if elapsed > 2.5:
-                self.tunnel_phase = 3
-                self.tunnel_time = now
-                rospy.loginfo("🚇 ДВИЖЕНИЕ ВДОЛЬ СТЕНЫ")
-
-        # ФАЗА 3: ВДОЛЬ СТЕНЫ
-        elif self.tunnel_phase == 3:
-            error = self.WALL_DISTANCE - self.scan_right
-            velocity.linear.x = self.TUNNEL_SPEED
-            velocity.angular.z = error * 0.5
-            if self.pose_x > 2.0:
-                self.tunnel_phase = 4
-                self.tunnel_time = now
-                self.initial_heading = self.current_heading
-                rospy.loginfo("🚇 ВЫЕЗД ИЗ ТУННЕЛЯ")
-
-        # ФАЗА 4: ВЫЕЗД + ВОЗВРАТ НА ЛИНИЮ
-        elif self.tunnel_phase == 4:
-            if elapsed < self.RETURN_DRIVE:
-                velocity.linear.x = self.TUNNEL_SPEED
-                velocity.angular.z = 0.0
-                rospy.loginfo(f"🚇 ПРЯМО {elapsed:.1f}/{self.RETURN_DRIVE}")
-            else:
-                velocity.linear.x = self.TUNNEL_SPEED * 0.8
-                velocity.angular.z = -self.TUNNEL_TURN_SPEED * 0.7
-                rospy.loginfo(f"🔄 ВОЗВРАТ НА ЛИНИЮ {elapsed:.1f}с")
-
-                if self.imu_available:
-                    delta = get_angle_delta(self.initial_heading, self.current_heading)
-                    if abs(delta) >= abs(self.RETURN_ANGLE) - deg_to_rad(5):
-                        self.tunnel_phase = 5
-                        self.tunnel_completed = True
-                        self.tunnel_mode = False
-                        rospy.loginfo("✅ ТУННЕЛЬ ПРОЙДЕН! ВОЗВРАТ НА ЛИНИЮ!")
-                        self.stop_robot()
-                        return
-                else:
-                    if elapsed > self.RETURN_DRIVE + 3.0:
-                        self.tunnel_phase = 5
-                        self.tunnel_completed = True
-                        self.tunnel_mode = False
-                        rospy.loginfo("✅ ТУННЕЛЬ ПРОЙДЕН!")
-                        self.stop_robot()
-                        return
-
-        self.pub_vel.publish(velocity)
-
-    def is_completed(self):
-        return self.tunnel_completed
-
-    def is_active(self):
-        return self.tunnel_mode
-
-    def reset(self):
-        self.tunnel_mode = False
-        self.tunnel_phase = 0
-        self.tunnel_completed = False
-
-'''#!/usr/bin/env python3
-"""
-Модуль: tunnel_controller.py
-Описание: Управление движением в туннеле
-
-Логика:
-    1 — Въезд (ЕДЕМ ПРЯМО, НЕ ПОВОРАЧИВАЕМ!)
-    2 — Движение вдоль стены (ТОЛЬКО ВНУТРИ ТУННЕЛЯ)
-    3 — Выезд (ЕДЕМ ПРЯМО)
-"""
-
-import rospy
-from time import time
-from blobs_msgs.msg import BlobArray
 from sensor_msgs.msg import LaserScan
 from nav_msgs.msg import Odometry
-from geometry_msgs.msg import Twist
-
-from controllers.base_controller import BaseController
+from blobs_msgs.msg import BlobArray
+from .base_controller import BaseController
+from services.position_buffer import PositionBuffer
+from services.traverse_player import TraversePlayer
+from services.wall_follower import WallFollower
 from utils.blob_utils import is_tunnel_sign, is_near_sign
+from utils.angle_utils import get_angle_delta, rad_to_deg, deg_to_rad
 
 
 class TunnelController(BaseController):
-    """Управление движением в туннеле — сохраняем направление до въезда!"""
-
     def __init__(self):
         super().__init__()
-
-        # ========================================================
-        # 1. ПОДПИСКИ
-        # ========================================================
-        rospy.Subscriber('/new_blobs', BlobArray, self.cb_blob)
-        rospy.Subscriber('/scan', LaserScan, self.cb_scan)
-        rospy.Subscriber('/odom', Odometry, self.cb_odom)
-
-        # ========================================================
-        # 2. НАСТРАИВАЕМЫЕ ПАРАМЕТРЫ
-        # ========================================================
-
-        self.TUNNEL_ENTER_DURATION = 3.0      # Время въезда (ЕДЕМ ПРЯМО!)
-        self.TUNNEL_EXIT_DURATION = 2.0       # Время выезда
-
-        self.WALL_DISTANCE = 0.5
-        self.WALL_SIDE = 'right'
-        self.TUNNEL_ANGULAR_GAIN = 0.5
-        self.TUNNEL_SPEED = 0.15
-
-        self.TUNNEL_EXIT_X = 2.0              # Координата выезда
-
-        # ========================================================
-        # 3. ВНУТРЕННИЕ ПЕРЕМЕННЫЕ
-        # ========================================================
-
-        self.scan_right = 0.0
-        self.scan_front = 0.0
-        self.pose_x = 0.0
-
-        self.tunnel_mode = False
-        self.tunnel_phase = 0          # 0=неактивен, 1=въезд, 2=движение, 3=выезд
-        self.tunnel_time = 0
+        
+        # Сервисы
+        self.buffer = PositionBuffer()
+        self.traverse_player = TraversePlayer(speed=0.15, kp_angular=0.8)
+        self.wall_follower = WallFollower(target_distance=0.5, kp=0.8, speed=0.15)
+        
+        # Параметры
+        self.WALL_DISTANCE = 1.0  # метров
+        self.TURN_ANGLE = deg_to_rad(90)  # правый поворот
+        self.ANGLE_TOLERANCE = deg_to_rad(5)
+        
+        # Состояние
+        self.phase = 'IDLE'  # IDLE, TRAVERSE, APPROACH, TURN, WALL_FOLLOW, EXIT
+        self.tunnel_started = False
         self.tunnel_completed = False
+        
+        # Для поворота
+        self.turn_started = False
+        self.initial_heading = 0.0
+        self.turn_start_time = 0
+        
+        # Позиция
+        self.pose_x = 0.0
+        self.pose_y = 0.0
+        self.current_heading = 0.0
+        
+        # Параметры для TraversePlayer
+        self.N_POINTS = 3  # количество точек для интерполяции (2, 4 или 5)
+        
+        # Подписки
+        rospy.Subscriber('/new_blobs', BlobArray, self._blob_callback)
+        rospy.Subscriber('/scan', LaserScan, self._scan_callback)
+        rospy.Subscriber('/odom', Odometry, self._odom_callback)
+        
+        rospy.loginfo(f"✅ TunnelController initialized (N_POINTS={self.N_POINTS})")
 
-        rospy.loginfo("✅ TunnelController инициализирован")
+    def _odom_callback(self, msg):
+        """Callback для /odom — обновляет позицию"""
+        pose = msg.pose.pose
+        self.pose_x = pose.position.x
+        self.pose_y = pose.position.y
+        
+        # Извлекаем ориентацию
+        q = pose.orientation
+        self.current_heading = math.atan2(
+            2 * (q.w * q.z + q.x * q.y),
+            1 - 2 * (q.y * q.y + q.z * q.z)
+        )
 
-    # ============================================================
-    # ОБРАБОТЧИКИ ПОДПИСОК
-    # ============================================================
+    def _scan_callback(self, msg):
+        """Callback для /scan — обновляет расстояния"""
+        # Используется в WallFollower
+        pass
 
-    def cb_odom(self, msg):
-        self.pose_x = msg.pose.pose.position.x
-
-    def cb_scan(self, msg):
-        self.scan_front = min(msg.ranges[0:10])
-        self.scan_right = min(msg.ranges[-100:-80])
-
-        if self.tunnel_mode and self.tunnel_phase == 2:
-            self.do_tunnel()
-
-    def cb_blob(self, msg):
-        if self.tunnel_completed:
+    def _blob_callback(self, msg):
+        """Callback для /new_blobs — детекция знака тоннеля"""
+        if self.tunnel_completed or self.tunnel_started:
             return
-
+        
         for blob in msg.blobs:
             if is_tunnel_sign(blob) and is_near_sign(blob):
-                rospy.loginfo(f"🚇 ЗНАК ТУННЕЛЯ РЯДОМ!")
-                if not self.tunnel_mode:
-                    rospy.loginfo("🚇 ВЪЕЗД В ТУННЕЛЬ! ЕДЕМ ПРЯМО!")
-                    self.start_tunnel()
+                rospy.loginfo("🚇 TUNNEL SIGN DETECTED!")
+                self._start_tunnel()
                 break
 
-    # ============================================================
-    # ОСНОВНЫЕ МЕТОДЫ
-    # ============================================================
+    def _start_tunnel(self):
+        """Запускает режим тоннеля (СРАЗУ после знака)"""
+        self.tunnel_started = True
+        self.phase = 'TRAVERSE'
+        
+        # Получаем N точек из буфера
+        points = self.buffer.get_last_n_points(self.N_POINTS)
+        
+        if len(points) >= 2:
+            rospy.loginfo(f"🚇 Starting TraversePlayer with {len(points)} points")
+            self.traverse_player.start(points, num_steps=20)
+        else:
+            rospy.logwarn(f"⚠️ Not enough points for TraversePlayer (got {len(points)}, need >=2)")
+            # Запасной вариант: просто едем вперед
+            self.phase = 'APPROACH'
 
-    def start_tunnel(self):
-        self.tunnel_mode = True
-        self.tunnel_phase = 1
-        self.tunnel_time = time()
-        rospy.loginfo(f"🚇 ФАЗА 1: ВЪЕЗД — ЕДЕМ ПРЯМО {self.TUNNEL_ENTER_DURATION}с")
+    def _is_at_wall(self):
+        """Проверяет, достиг ли робот стены (по /scan)"""
+        # Используем данные из wall_follower
+        distances = self.wall_follower.get_distances()
+        return distances['left'] < self.WALL_DISTANCE
 
-    def do_tunnel(self):
-        now = time()
-        elapsed = now - self.tunnel_time
-        velocity = Twist()
+    def _check_turn_complete(self):
+        """Проверяет, завершен ли поворот на 90°"""
+        delta = get_angle_delta(self.initial_heading, self.current_heading)
+        return abs(delta) >= abs(self.TURN_ANGLE) - self.ANGLE_TOLERANCE
 
+    def run(self):
+        """Основной цикл (вызывается из FSM)"""
+        if self.tunnel_completed or not self.tunnel_started:
+            return
+        
         # ============================================================
-        # ФАЗА 1: Въезд
+        # ПОДФАЗА: TRAVERSE (сразу после знака)
         # ============================================================
-
-        if self.tunnel_phase == 1:
-            if elapsed < self.TUNNEL_DRIVE_STRAIGHT:
-                velocity.linear.x = self.TUNNEL_SPEED
-                velocity.angular.z = 0.0
-                rospy.loginfo(f"🚇 ПРЯМО... {elapsed:.1f}/{self.TUNNEL_DRIVE_STRAIGHT}с")
+        if self.phase == 'TRAVERSE':
+            if self.traverse_player.is_running():
+                # Выполняем шаг интерполяции
+                done = self.traverse_player.step(self.current_heading)
+                if done:
+                    rospy.loginfo("🚇 TraversePlayer complete, approaching wall...")
+                    self.phase = 'APPROACH'
+                    self.wall_follower.start()
             else:
-                velocity.linear.x = self.TUNNEL_SPEED
-                velocity.angular.z = -self.TUNNEL_TURN_SPEED  # ВПРАВО!
-                rospy.loginfo(f"🚇 ПОВОРОТ ВПРАВО! angular.z = {velocity.angular.z:.2f} ... {elapsed:.1f}/{self.TUNNEL_ENTER_DURATION}с")
-
-            if elapsed > self.TUNNEL_ENTER_DURATION:
-                self.tunnel_phase = 2
-                self.tunnel_time = now
-                rospy.loginfo("🚇 ФАЗА 2: движение вдоль стены")
-
+                # Если TraversePlayer не запущен, переходим к подходу
+                rospy.logwarn("⚠️ TraversePlayer not running, switching to APPROACH")
+                self.phase = 'APPROACH'
+                self.wall_follower.start()
+        
         # ============================================================
-        # ФАЗА 2: Движение вдоль стены (ТОЛЬКО ВНУТРИ ТУННЕЛЯ)
+        # ПОДФАЗА: APPROACH (подход к стене)
         # ============================================================
-        elif self.tunnel_phase == 2:
-            error = self.WALL_DISTANCE - self.scan_right
-            velocity.linear.x = self.TUNNEL_SPEED
-            velocity.angular.z = error * self.TUNNEL_ANGULAR_GAIN
-
-            rospy.loginfo(f"🚇 Стена: {self.scan_right:.2f}м | error: {error:.2f}")
-
-            if self.scan_front < 0.3:
-                velocity.linear.x = 0.05
-
-            if self.pose_x > self.TUNNEL_EXIT_X:
-                self.tunnel_phase = 3
-                self.tunnel_time = now
-                rospy.loginfo("🚇 ФАЗА 3: ВЫЕЗД!")
-
+        elif self.phase == 'APPROACH':
+            # Выполняем шаг WallFollower (в режиме подхода к стене)
+            if not self.wall_follower.is_active:
+                self.wall_follower.start()
+            
+            # Проверяем расстояние до стены
+            if self._is_at_wall():
+                rospy.loginfo(f"🚇 Wall reached! (distance < {self.WALL_DISTANCE}m)")
+                self.wall_follower.stop()
+                self.phase = 'TURN'
+                self.turn_started = False
+                self.turn_start_time = time()
+                rospy.loginfo("🚇 Starting RIGHT turn 90°")
+            else:
+                # Продолжаем двигаться к стене
+                self.wall_follower.step()
+        
         # ============================================================
-        # ФАЗА 3: Выезд
+        # ПОДФАЗА: TURN (правый поворот 90°)
         # ============================================================
-        elif self.tunnel_phase == 3:
-            velocity.linear.x = self.TUNNEL_SPEED
-            velocity.angular.z = 0.0
-            rospy.loginfo(f"🚇 Выезд... {elapsed:.1f}/{self.TUNNEL_EXIT_DURATION}с")
+        elif self.phase == 'TURN':
+            if not self.turn_started:
+                self.initial_heading = self.current_heading
+                self.turn_started = True
+                self.turn_start_time = time()
+                rospy.loginfo("🔄 Turning right 90°...")
+            
+            # Выполняем поворот
+            velocity = Twist()
+            velocity.linear.x = 0.05
+            velocity.angular.z = -0.5  # ВПРАВО (отрицательный)
+            self.pub_vel.publish(velocity)
+            
+            # Проверяем завершение поворота
+            if self._check_turn_complete():
+                rospy.loginfo("✅ Right turn complete!")
+                self.phase = 'WALL_FOLLOW'
+                self.turn_started = False
+                self.wall_follower.start()
+                rospy.loginfo("🚇 Starting wall follow")
+            elif time() - self.turn_start_time > 4.0:
+                rospy.logwarn("⚠️ Turn timeout, switching to wall follow")
+                self.phase = 'WALL_FOLLOW'
+                self.turn_started = False
+                self.wall_follower.start()
+        
+        # ============================================================
+        # ПОДФАЗА: WALL_FOLLOW (следование вдоль левой стены)
+        # ============================================================
+        elif self.phase == 'WALL_FOLLOW':
+            # Проверяем выход из тоннеля
+            if self.wall_follower.is_exit_detected(threshold=1.5):
+                rospy.loginfo("🚇 Exit detected! Leaving tunnel...")
+                self.phase = 'EXIT'
+                self.wall_follower.stop()
+            else:
+                # Продолжаем следование
+                self.wall_follower.step()
+        
+        # ============================================================
+        # ПОДФАЗА: EXIT (выход)
+        # ============================================================
+        elif self.phase == 'EXIT':
+            # Просто едем вперед и проверяем выход
+            if self.pose_x > 2.0:  # Условный критерий выхода
+                self._finish_tunnel()
+            else:
+                velocity = Twist()
+                velocity.linear.x = 0.15
+                velocity.angular.z = 0.0
+                self.pub_vel.publish(velocity)
 
-            if elapsed > self.TUNNEL_EXIT_DURATION:
-                self.tunnel_mode = False
-                self.tunnel_phase = 0
-                self.tunnel_completed = True
-                rospy.loginfo("✅ ТУННЕЛЬ ПРОЙДЕН!")
-                self.stop_robot()
-                return
-
-        self.pub_vel.publish(velocity)
-
-    # ============================================================
-    # МЕТОДЫ ДЛЯ ВНЕШНЕГО ИСПОЛЬЗОВАНИЯ
-    # ============================================================
+    def _finish_tunnel(self):
+        """Завершает проход тоннеля"""
+        self.tunnel_completed = True
+        self.tunnel_started = False
+        self.stop_robot()
+        rospy.loginfo("✅ TUNNEL COMPLETE!")
 
     def is_completed(self):
+        """Возвращает True если тоннель пройден"""
         return self.tunnel_completed
 
-    def is_active(self):
-        return self.tunnel_mode
+    def set_n_points(self, n):
+        """
+        Устанавливает количество точек для TraversePlayer
+        
+        Args:
+            n: int — 2, 4 или 5
+        """
+        if n in [2, 4, 5]:
+            self.N_POINTS = n
+            rospy.loginfo(f"📌 TraversePlayer N_POINTS set to {n}")
+        else:
+            rospy.logwarn(f"⚠️ Invalid N_POINTS: {n}, using default 3")
+            self.N_POINTS = 3
 
-    def reset(self):
-        self.tunnel_mode = False
-        self.tunnel_phase = 0
-        self.tunnel_time = 0
-        self.tunnel_completed = False
-        rospy.loginfo("🔄 Состояние туннеля сброшено")
-'''
+    def run(self):
+        """Основной цикл (вызывается из FSM)"""
+        if self.tunnel_completed or not self.tunnel_started:
+            return
+        
+        self._process_phase()
+        rospy.sleep(0.01)
+
+    def _process_phase(self):
+        """Обработка текущей фазы"""
+        if self.phase == 'TRAVERSE':
+            if self.traverse_player.is_running():
+                done = self.traverse_player.step(self.current_heading)
+                if done:
+                    rospy.loginfo("🚇 TraversePlayer complete, approaching wall...")
+                    self.phase = 'APPROACH'
+                    self.wall_follower.start()
+            else:
+                rospy.logwarn("⚠️ TraversePlayer not running, switching to APPROACH")
+                self.phase = 'APPROACH'
+                self.wall_follower.start()
+        
+        elif self.phase == 'APPROACH':
+            if not self.wall_follower.is_active:
+                self.wall_follower.start()
+            
+            if self._is_at_wall():
+                rospy.loginfo(f"🚇 Wall reached! (distance < {self.WALL_DISTANCE}m)")
+                self.wall_follower.stop()
+                self.phase = 'TURN'
+                self.turn_started = False
+                self.turn_start_time = time()
+                rospy.loginfo("🚇 Starting RIGHT turn 90°")
+            else:
+                self.wall_follower.step()
+        
+        elif self.phase == 'TURN':
+            if not self.turn_started:
+                self.initial_heading = self.current_heading
+                self.turn_started = True
+                self.turn_start_time = time()
+                rospy.loginfo("🔄 Turning right 90°...")
+            
+            velocity = Twist()
+            velocity.linear.x = 0.05
+            velocity.angular.z = -0.5
+            self.pub_vel.publish(velocity)
+            
+            if self._check_turn_complete():
+                rospy.loginfo("✅ Right turn complete!")
+                self.phase = 'WALL_FOLLOW'
+                self.turn_started = False
+                self.wall_follower.start()
+                rospy.loginfo("🚇 Starting wall follow")
+            elif time() - self.turn_start_time > 4.0:
+                rospy.logwarn("⚠️ Turn timeout, switching to wall follow")
+                self.phase = 'WALL_FOLLOW'
+                self.turn_started = False
+                self.wall_follower.start()
+        
+        elif self.phase == 'WALL_FOLLOW':
+            if self.wall_follower.is_exit_detected(threshold=1.5):
+                rospy.loginfo("🚇 Exit detected! Leaving tunnel...")
+                self.phase = 'EXIT'
+                self.wall_follower.stop()
+            else:
+                self.wall_follower.step()
+        
+        elif self.phase == 'EXIT':
+            if self.pose_x > 2.0:
+                self._finish_tunnel()
+            else:
+                velocity = Twist()
+                velocity.linear.x = 0.15
+                velocity.angular.z = 0.0
+                self.pub_vel.publish(velocity)
